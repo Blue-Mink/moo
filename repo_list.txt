@@ -127,3 +127,7 @@ https://github.com/Zyc009234/x.erp
 # 2026-11-28 追加：issue #23 收录申请 —— 牛管家 CowButler（作者仓库根自带 moo.json，
 # x86 + arm 双包 v1.0.12，包的 size/sha256 与索引逐项核对一致，install_type=root）
 https://github.com/sinoquan/FnDepot
+
+# 2026-12-03 收录：issue #25 收录申请 —— Moonlight for fnOS（x86 预览版，仓库根自带 moo.json，
+# 仅 x86 / install_type=root，FPK 27,189 B，sha256 46bbe165…fd63 与索引逐项一致）
+https://github.com/Lansingd/moonlight-fnos
