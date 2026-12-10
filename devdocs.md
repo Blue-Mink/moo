@@ -1,4 +1,5 @@
 - [FPK 构建技能](https://github.com/Blue-Mink/fn-fpk-builder-skill) — 打包、安装、替换与排障
+- [社区应用规范](https://github.com/Blue-Mink/moo/blob/main/docs/COMMUNITY-APP-STANDARDS.md) — 收录底线、红线清单、权限与隐私、内容与言论要求、下架与申诉
 - [发布到 Moo 技能](https://github.com/Blue-Mink/moo/tree/main/skills/fpk-build-to-moo) — moo.json 协议与一键维护
 - [索引维护说明](https://github.com/Blue-Mink/moo/blob/main/templates/MOO_JSON_MAINTENANCE.md) — moo.json 字段、发版三步曲与排查
 - [moo.json 维护脚本](https://github.com/Blue-Mink/moo/blob/main/tools/update_moo_json.py) — 零依赖一键跟版

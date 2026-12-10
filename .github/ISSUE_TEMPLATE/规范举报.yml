@@ -1,0 +1,60 @@
+name: 社区规范举报
+description: 举报违反《Moo 社区应用规范》的应用（恶意行为、数据破坏、网暴、刷评等）
+title: "[规范] "
+labels: ["规范举报"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先阅读《社区应用规范》（docs/COMMUNITY-APP-STANDARDS.md）。
+        **请勿在公开 issue 中粘贴凭据、内网地址或他人隐私信息。**
+  - type: input
+    id: app
+    attributes:
+      label: 应用名与源名
+      placeholder: 例如：某应用 / 某源
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本与 sha256
+      description: 应用详情页或 moo.json 里可以看到
+      placeholder: 1.2.3 / 64 位十六进制
+    validations:
+      required: true
+  - type: dropdown
+    id: reason
+    attributes:
+      label: 违规类型
+      options:
+        - 恶意行为（病毒 / 后门 / 窃密 / 挖矿）
+        - 破坏数据
+        - 欺诈误导
+        - 侵权
+        - 高危漏洞
+        - 挑动对立
+        - 操纵舆论 / 刷量控评
+        - 教唆网暴 / 开盒
+        - 操纵评价（刷差评 / 勒索删评）
+        - 违法与有害内容
+        - 其他违反社区规范
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: 复现步骤与证据
+      description: 写清版本、操作步骤、现象；日志与截图请先脱敏
+      placeholder: 1. 安装…… 2. 打开…… 3. 观察到……
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已脱敏，未包含凭据、内网地址或他人隐私信息
+          required: true
+        - label: 举报内容属实，愿意配合核实
+          required: true

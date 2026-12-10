@@ -1,0 +1,26 @@
+name: 社区规范建议
+description: 对《Moo 社区应用规范》提出修订建议
+title: "[规范建议] "
+labels: ["规范建议"]
+body:
+  - type: input
+    id: section
+    attributes:
+      label: 涉及条款
+      placeholder: 例如：§3.2 内容与言论细则 / §11.3 下架机制
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议内容
+      description: 现状、问题、建议改法
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 影响面（可选）
+      description: 会影响哪些应用或场景
+    validations:
+      required: false
