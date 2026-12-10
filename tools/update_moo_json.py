@@ -321,6 +321,10 @@ def main():
     p.add_argument("--arch", default="")
     p.add_argument("--changelog", default="")
     p.add_argument("--changelog-file", default="")
+    p.add_argument("--no-app-changelog", action="store_true",
+                   help="把 apps.<name>.changelog 与根 changelog 收敛为空（0.6.326 协议："
+                        "版本说明只进 releases.<ver>.changelog；该字段无消费方，仅历史回填噪声）。"
+                        "releases 节点照常写入，不受影响")
     p.add_argument("--keep", type=int, default=2)
     p.add_argument("--repo", default="")
     p.add_argument("--tag-prefix", default="v")
@@ -557,6 +561,16 @@ def main():
                 print(f"同步字段 {dst_key}：{str(old_val)[:36]!r} → {val[:36]!r}")
 
     node["changelog"] = changelog or node.get("changelog", "")
+    # 0.6.326 协议：版本化说明只留在 releases.<ver>.changelog（上一行，必须写入）；
+    # apps.<name>.changelog 与根 changelog 无消费方（build Step 0.5 只读 apps.moo
+    # 且为空时回落 releases；解析器只读 apps），历史上由发版准备脚本回填 →
+    # 每次发版后会让 prepush_check 的「顶层 changelog 非空」门禁 FAIL。
+    # --no-app-changelog：只清这两处噪声，**不碰 releases**，让索引收敛到协议口径。
+    if a.no_app_changelog:
+        if entry.get("changelog"):
+            entry["changelog"] = ""
+        if doc.get("changelog"):
+            doc["changelog"] = ""
     # 幂等：内容没变就不刷新 updated_at（重复运行不产生无意义 diff / 假更新）
     if not node.get("updated_at") or json.dumps(node, sort_keys=True, ensure_ascii=False) != prev_sig:
         node["updated_at"] = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds")

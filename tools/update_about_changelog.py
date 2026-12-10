@@ -86,6 +86,8 @@ def build_changelog(moo_json, keep=2):
             line = raw.strip()
             if not line:
                 continue
+            if line.startswith("#") and line.lstrip("#").strip() == v:
+                continue  # 版本标题由外层统一生成，避免出现 "- ## x.y.z" 脏行
             if not re.match(r"^[-*+]\s", line):
                 line = "- " + line
             lines.append(line)

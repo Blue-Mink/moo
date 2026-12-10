@@ -13,8 +13,10 @@ func TestDefaultIndexProtocolFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析内嵌默认清单失败: %v", err)
 	}
-	if len(d.Apps) != 5 {
-		t.Fatalf("默认清单应有 5 个应用，实际 %d", len(d.Apps))
+	// 0.2.72 起步 5 个；0.2.77 起扩到 10 个（新增 autounpack / caesium / cloud-sync / folder-picker / mediaview）。
+	// 计数一旦变动必须同步改这里 —— 漏改会让门 3 直接红（0.2.76 之后加应用时正是这样漏掉的）。
+	if len(d.Apps) != 10 {
+		t.Fatalf("默认清单应有 10 个应用，实际 %d", len(d.Apps))
 	}
 	for key, a := range d.Apps {
 		if a.Appname == "" || a.Version == "" {

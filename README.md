@@ -198,6 +198,7 @@ go test ./...     # 单元测试
 | 资源 | 说明 | 下载 |
 |---|---|---|
 | [应用介绍（图文）](应用介绍.md) | 面向用户的完整图文手册：逐页功能讲解（Dock 五键 / 七 tab 设置 / 详情 / 向导）+ moo.json 源协议 + FAQ，全部截图为应用内真实界面 | [zip](downloads/moo-doc-intro.zip) |
+| [社区应用规范](docs/COMMUNITY-APP-STANDARDS.md) | 收录底线与红线清单（P1~P12）、权限与隐私、内容与言论要求、上架门槛、下架与申诉流程；争议案件按此处置 | [md](docs/COMMUNITY-APP-STANDARDS.md) |
 | [API 文档](docs/API.md) | 全部 HTTP 端点、请求/响应字段、SSE 事件、鉴权与错误码 | [zip](downloads/moo-doc-api.zip) |
 | [应用源协议](docs/Moo应用源协议.md) | `moo.json` 完整规范：字段全表、13 项固定分类、多版本与 `packages`、版本比较规则、7 份带注释示例、FAQ | [zip](downloads/moo-doc-protocol.zip) |
 | [邀请新源工具](tools/moo_invite.py) | 邀请上游作者把项目做成 Moo 应用源：`--repo OWNER/REPO` 一条命令搞定——自动读 Release 与包内 `manifest`（appname / 版本 / 架构 / sha256 / 字节数 / 图标 / README 全部自动），产出可直接提交的 `moo.json`、**一键新建预填链接**（新建时作者点开 → Commit 即完成，无需 fork/PR；已有 `moo.json` 则只补版本节点）、邀请 issue 正文与一键开 issue 脚本；Release 不在 GitHub 时用 `--fpk-url` 手工模式 | — |
@@ -213,7 +214,7 @@ go test ./...     # 单元测试
 
 ## 开发者须知
 
-想把项目做成 fnOS 应用（FPK）并上架：先构建与本地验证，再发布到 Moo / FnDepot，最后用脚本让 `moo.json` 跟着每次发版自动更新。
+想把项目做成 fnOS 应用（FPK）并上架：先读 **[社区应用规范](docs/COMMUNITY-APP-STANDARDS.md)**（收录门槛、红线与处置流程），再构建与本地验证，然后发布到 Moo / FnDepot，最后用脚本让 `moo.json` 跟着每次发版自动更新。
 
 | 资源 | 说明 | 下载 |
 |---|---|---|
@@ -233,7 +234,7 @@ Moo 的伴侣工具：粘贴第三方 GitHub 仓库链接，自动发现其中�
 
 - **Moo 商店**：Moo 里添加源 `https://raw.githubusercontent.com/Blue-Mink/moo/main/moo.json`，搜「Moo Mate」安装
 - **FnDepot 源**：添加源 `https://raw.githubusercontent.com/Blue-Mink/FnDepot/main/fnpack.json`，在列表中找到 Moo Mate
-- **手动**：下载 `moo-mate_0.2.76_x86.fpk`（或 `_arm.fpk`），校验同名 `.sha256` 后在应用中心手动安装
+- **手动**：下载 `moo-mate_0.2.77_x86.fpk`（或 `_arm.fpk`），校验同名 `.sha256` 后在应用中心手动安装
 
 用法三步：粘贴仓库链接 → 确认发现的应用并生成索引 → 一键加源到本机 Moo。
 

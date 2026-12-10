@@ -160,11 +160,15 @@ jobs:
           else
             echo "::warning::release 正文为空，新版本节点 changelog 会留空"
           fi
+          # --no-app-changelog：0.6.326 起版本化说明只进 releases.<ver>.changelog；
+          # apps.<name>.changelog 与根 changelog 是历史回填噪声（无消费方，且会让
+          # prepush_check 的「顶层 changelog 非空」门禁在每次发版后 FAIL）→ 收敛为空。
+          # 本参数只清这两处，releases 节点照常写入。
           python3 /tmp/update_moo_json.py \
             --file "$MOO_JSON" \
             --tag "$TAG" \
             --fpk /tmp/fpk/*.fpk \
-            --keep "$KEEP" $CHANGELOG_ARG
+            --keep "$KEEP" --no-app-changelog $CHANGELOG_ARG
 
       - name: Commit if changed
         run: |

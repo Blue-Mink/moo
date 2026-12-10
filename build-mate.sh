@@ -10,6 +10,16 @@ FNOS_DIR="$SCRIPT_DIR/fnos-mate"
 FNPACK="$BUILD_DIR/fnpack"
 
 info()  { echo -e "\033[0;32m[INFO]\033[0m $1"; }
+
+# K2（2026-12-10）：简介文案防倒退。同一句多处维护（ui/config 无扩展名 + *.sc + manifest），
+# 历史上漂移过一次（0.2.76 包内仍是"免上传"旧措辞）。构建前硬拦，漏扫无扩展名文件正是上次门 2 被拒的原因。
+assert_no_stale_copy() {
+    if grep -rIaE '免上传|不必上传' "$FNOS_DIR"; then
+        error "包内仍有旧简介文案（免上传/不必上传）：见上列文件，改 ui/config 与 moo-mate.sc"
+    fi
+    grep -qa '无需上传 GitHub' "$FNOS_DIR/app/ui/config" \
+        || error "ui/config 缺少新简介口径『无需上传 GitHub』"
+}
 error() { echo -e "\033[0;31m[ERROR]\033[0m $1" >&2; exit 1; }
 
 # 产物脱敏自检：二进制不得内嵌构建机绝对路径（缺 -trimpath 时会内嵌；
@@ -22,6 +32,8 @@ assert_clean_binary() {
     fi
 }
 
+
+assert_no_stale_copy
 
 mkdir -p "$BUILD_DIR/tmp"
 
