@@ -143,7 +143,7 @@ func TestNormalizeReadmeURL(t *testing.T) {
 func TestServeReadme_RewritesRelImages(t *testing.T) {
 	rec := httptest.NewRecorder()
 	body := "![a](Preview/a.png)\n![b](https://x.com/abs.png)\n<img src=\"sub/b.jpg\">"
-	serveReadme(rec, []byte(body), "", "https://raw.githubusercontent.com/Brian099/FnDepot/main/imageadmin/README.md")
+	serveReadme(rec, nil, []byte(body), "", "https://raw.githubusercontent.com/Brian099/FnDepot/main/imageadmin/README.md")
 	out := rec.Body.String()
 	for _, want := range []string{
 		"![a](https://raw.githubusercontent.com/Brian099/FnDepot/main/imageadmin/Preview/a.png)",
@@ -159,7 +159,7 @@ func TestServeReadme_RewritesRelImages(t *testing.T) {
 	}
 	// blob 页 URL 也应归一化后补全（base 由调用方 normalizeReadmeURL 给出）
 	rec2 := httptest.NewRecorder()
-	serveReadme(rec2, []byte("![c](shot.png)"), "",
+	serveReadme(rec2, nil, []byte("![c](shot.png)"), "",
 		normalizeReadmeURL("https://github.com/o/r/blob/main/README.md"))
 	if !strings.Contains(rec2.Body.String(), "![c](https://raw.githubusercontent.com/o/r/main/shot.png)") {
 		t.Fatalf("blob base 补全错误:\n%s", rec2.Body.String())

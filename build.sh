@@ -68,6 +68,21 @@ if [ ! -x "$FNPACK" ]; then
         || error "fnpack 缺失且自动下载/拷贝失败，请手动放置到 $FNPACK"; }
 fi
 
+# 0.6.607：fnpack 1.3.3 起默认对 FPK 签名（对应 fnOS 1.2.1202 起的包签名校验）。
+# 必须使用支持签名的 fnpack，否则产物恒定 unsigned，平台一旦收紧就会被拒装。
+FNPACK_VER=$("$FNPACK" --help 2>/dev/null | awk '/^Version[ \t]/{print $2; exit}')
+fnpack_signed() {
+    case "$FNPACK_VER" in
+        1.3.*|1.4.*|2.*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+if fnpack_signed; then
+    info "fnpack $FNPACK_VER（支持包签名）"
+else
+    warn "fnpack $FNPACK_VER 不支持包签名（需 1.3.3+），产物将为 unsigned"
+fi
+
 # 版本号取自 manifest（单一事实源，fnpack 硬约束整数格式）
 VERSION=$(awk -F'= *' '/^version[ \t]*=/ {gsub(/ /,"",$2); print $2; exit}' "$FNOS_DIR/manifest")
 [ -n "$VERSION" ] || error "manifest 中未找到 version"
@@ -209,6 +224,9 @@ TARGET="${1:-x86}"
 # 这里解包后按 gzip -9 -n 重压，并把 manifest 的 checksum 改成新 app.tgz 的
 # md5——fnpack 的 checksum 就是 app.tgz 的 md5，不更新会被 AppCenter 判校验失败。
 # 只改变压缩率，文件内容、权限、成员数全部保持原样。
+# ⚠️ 0.6.607：fnpack 1.3.3+ 会签名（META-INF/checksums.json 记录每个文件的
+# sha256）。重压缩 app.tgz 会改变哈希 → 签名立即失效（平台判 invalid）。
+# 因此 1.3.3+ 跳过本函数，改用 fnpack 自带压缩（体积 +3% 左右）。
 repack_fpk() {
     local fpk="$1"
     local tmp="$BUILD_DIR/tmp/repack"
@@ -245,6 +263,7 @@ pack_fpk() {
     fi
     info "打包 $suffix fpk (platform=$archline)..."
     local STAGING="$BUILD_DIR/tmp/fnos-$suffix"
+    mkdir -p "$BUILD_DIR/tmp"
     rm -rf "$STAGING"
     cp -a "$FNOS_DIR" "$STAGING"
     # manifest platform 单一事实源=x86；arm 包在 staging 里改写（不动源文件）
@@ -261,7 +280,13 @@ pack_fpk() {
     local OUT_FPK="$SCRIPT_DIR/moo_${APP_VERSION}_${suffix}.fpk"
     mv "$SCRIPT_DIR/moo.fpk" "$OUT_FPK" 2>/dev/null || true
     [ -f "$OUT_FPK" ] || error "FPK 未生成: $OUT_FPK"
-    repack_fpk "$OUT_FPK"
+    if fnpack_signed; then
+        info "跳过 FPK 重压缩：fnpack $FNPACK_VER 已对包签名，重压缩会使签名失效"
+        tar -tzf "$OUT_FPK" | grep -qx 'META-INF/signature.json' || error "fnpack 未生成签名（META-INF/signature.json 缺失；检查开发者证书）"
+        tar -tzf "$OUT_FPK" | grep -qx 'META-INF/checksums.json' || error "fnpack 未生成 checksums.json"
+    else
+        repack_fpk "$OUT_FPK"
+    fi
     info "✅ 产物: $OUT_FPK ($(du -h "$OUT_FPK" | cut -f1))"
     sha256sum "$OUT_FPK"
 }

@@ -11,7 +11,7 @@ import (
 // volume = 设置「应用安装位置」的用户配置卷（≤0 = 未设置 → DefaultVolume
 // 探测/诚实报错；0.6.325 起透传，不再硬编码 0）。升级路径不受影响
 // （沿用已装卷）。供「安装已下载缓存 FPK」等不经过应用源的路径使用。
-func InstallStaged(ctx context.Context, staged *StagedPackage, params []WizardParam, volume int, onProgress func(float64)) error {
+func InstallStaged(ctx context.Context, staged *StagedPackage, params []WizardParam, volume int, startAfter bool, onProgress func(float64)) error {
 	if onProgress == nil {
 		onProgress = func(float64) {}
 	}
@@ -20,7 +20,7 @@ func InstallStaged(ctx context.Context, staged *StagedPackage, params []WizardPa
 			return err
 		}
 	} else {
-		if err := InstallFpk(ctx, staged, volume, params, onProgress); err != nil {
+		if err := InstallFpk(ctx, staged, volume, startAfter, params, onProgress); err != nil {
 			return err
 		}
 	}

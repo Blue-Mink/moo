@@ -1,3 +1,4 @@
+import { opForApp } from '@/lib/appOpKey';
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import type { AppInfo, AppOperation } from '../api/client';
 import { PackageSearch, CheckCircle2, RefreshCw, Search } from 'lucide-react';
@@ -150,7 +151,7 @@ const AppList: React.FC<AppListProps> = ({ apps, loading, onInstall, onUpdate, u
         <Suspense fallback={<WebAppDetailCardSkeleton />}>
           <WebAppDetailCard
             app={app}
-            operation={appOperations?.get(app.appname)}
+            operation={opForApp(appOperations, app)}
             onInstall={onInstall}
             onUpdate={onUpdate}
             upgradeAllowed={upgradeAllowed}

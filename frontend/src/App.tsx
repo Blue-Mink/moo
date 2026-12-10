@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { useDebouncedValue, useKeyboardDock, useIsDesktop, useCoarsePointer } from './lib/hooks';
+import { appOpKey, busyOpForApp, opForApp } from './lib/appOpKey';
 import { LayoutGrid, CheckCircle2, RefreshCw, Settings, ChevronsLeft, ChevronsRight, Search, X, Film, ArrowDownToLine, Globe, Loader2, AlertTriangle, CircleX, CircleCheck, WifiOff, Compass, Brain, Clapperboard, Network, ChevronsUpDown, ChevronDown, Gamepad2, Camera, Zap, Code2, Home, Database, Cpu, Star, BellOff, EyeOff, Grid2x2, Sparkles, MousePointer2, Download, Menu } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -25,10 +26,12 @@ import LazyBoundary from './components/LazyBoundary';
 import ThemeToggle from './components/ThemeToggle';
 import MobileDock from './components/MobileDock';
 import FpkDownloads from './components/FpkDownloads';
+import LocalFpkInstall from './components/LocalFpkInstall';
+import UninstallDialog from './components/UninstallDialog';
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog';
 import AppRowList from './components/AppRowList';
 import { MinimalIconGridM, AuroraGridM } from './components/ViewModeGrids';
-import { fetchApps, fetchAppDetail, triggerCheck, installApp, stageApp, updateApp, uninstallApp, fetchStatus, fetchStoreUpdate, triggerStoreUpdate, reloadApps, ignoreUpdate, unignoreUpdate, hideApp, unhideApp, fetchRecommended, fetchDedupSummary, fetchWizard, controlApp, appWebUrl, isPublicAccessContext, urlReachableInPublicContext, isFnOSAppWebview, fetchPanelDetail, sourceLabel, effectiveMaintainer, fetchFavorites, toggleFavorite, fetchSettings, fetchSearchSourceKeys, updateSettings, fetchFpkDownloads, fetchManualUpdates, fetchSelfUpdateLast, type ManualUpdatesResponse, type SelfUpdateLast } from './api/client';
+import { fetchApps, fetchAppDetail, triggerCheck, installApp, stageApp, updateApp, uninstallApp, cancelOp, fetchStatus, fetchStoreUpdate, triggerStoreUpdate, reloadApps, ignoreUpdate, unignoreUpdate, hideApp, unhideApp, fetchRecommended, fetchDedupSummary, fetchWizard, controlApp, appWebUrl, isPublicAccessContext, urlReachableInPublicContext, isFnOSAppWebview, fetchPanelDetail, sourceLabel, effectiveMaintainer, fetchFavorites, toggleFavorite, fetchSettings, fetchSearchSourceKeys, updateSettings, fetchFpkDownloads, uploadFpkDownload, fetchManualUpdates, fetchSelfUpdateLast, type ManualUpdatesResponse, type SelfUpdateLast } from './api/client';
 import { connectFnOSBridge, openAppInShell } from './lib/fnos-bridge';
 import { alphaInitial } from './lib/pinyin';
 import { isLinkLike, sourceKey } from './lib/sourceKey';
@@ -145,6 +148,9 @@ const App: React.FC = () => {
     return () => window.clearInterval(t);
   }, []);
   const [reportTarget, setReportTarget] = useState<{ app: string; step: string; error: string } | null>(null);
+  // 0.6.615：卸载弹窗（保留数据 / 删除数据 二选一）。purge 集合用于终态提示区分。
+  const [uninstallTarget, setUninstallTarget] = useState<AppInfo | null>(null);
+  const uninstallPurgeRef = useRef<Set<string>>(new Set());
 
   const [appOperations, setAppOperations] = useState<Map<string, AppOperation>>(new Map());
   const [selfUpdateActive, setSelfUpdateActive] = useState(false);
@@ -373,6 +379,23 @@ const App: React.FC = () => {
   // 精确匹配 app.source（= 源 id/name，改名后后端会同步改写），不依赖搜索词条。
   // 顶部显示可清除的「只看源」胶囊；切到「发现」或点胶囊 × 即清除。
   const [sourceOnly, setSourceOnly] = useState<{ id: string; label: string } | null>(null);
+  // 0.6.611（B-DEDUP-TRUESOURCE）：按源浏览走**显式源上下文**（/api/apps?source=）。
+  // 全量列表在「去重」档下已隐藏非代表卡，若仍在客户端按 source 过滤，就会出现
+  // 「真源卡被顶掉后点该源列表为空」。带 source 的请求后端不做去重隐藏，
+  // 拿到该源全部卡（含被隐藏的非代表卡）。
+  const [sourceApps, setSourceApps] = useState<AppInfo[] | null>(null);
+  useEffect(() => {
+    const id = sourceOnly?.id;
+    if (!id) {
+      setSourceApps(null);
+      return;
+    }
+    let cancelled = false;
+    fetchApps(id)
+      .then(d => { if (!cancelled) setSourceApps(d.apps || []); })
+      .catch(() => { if (!cancelled) setSourceApps(null); /* 失败回落：客户端过滤 */ });
+    return () => { cancelled = true; };
+  }, [sourceOnly?.id]);
   // 0.6.312 B2：安装冲突对话框（同名组已有已装卡时点「安装」→ 四分支裁决）。
   const [installConflict, setInstallConflict] = useState<{ app: AppInfo; branch: InstallConflictBranch } | null>(null);
   // Apps can declare an install-time form (fnos/wizard/install). When one
@@ -394,8 +417,59 @@ const App: React.FC = () => {
   // 依赖占用 / 许可协议：同样由弹窗接管（detail.kind 区分）
   const [updateBlocked, setUpdateBlocked] = useState<{ app: AppInfo; detail: OperationErrorDetail } | null>(null);
   const [updateBlockedBusy, setUpdateBlockedBusy] = useState(false);
+  // 0.6.614 B1：本地 FPK 安装入口（双击 .fpk 打开 / 拖拽文件到窗口）
+  const [localFpk, setLocalFpk] = useState<{ path?: string; name: string } | null>(null);
+  const [dragFpk, setDragFpk] = useState(false);
+
+  // 双击 .fpk：平台按 ui/config 的 fileTypes 入口打开 /app/moo/?path=<绝对路径>
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search).get('path');
+    if (p && /\.fpk$/i.test(p)) {
+      setLocalFpk({ path: p, name: p.split('/').pop() || 'install.fpk' });
+    }
+  }, []);
+
+  // 拖拽 .fpk 到窗口：上传到 FPK 下载目录后走同一安装流程
+  useEffect(() => {
+    const onOver = (e: DragEvent) => {
+      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+      e.preventDefault();
+      setDragFpk(true);
+    };
+    const onLeave = (e: DragEvent) => {
+      if (e.relatedTarget === null) setDragFpk(false);
+    };
+    const onDrop = async (e: DragEvent) => {
+      e.preventDefault();
+      setDragFpk(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      if (!/\.fpk$/i.test(file.name)) {
+        toast.error('只支持 .fpk 安装包');
+        return;
+      }
+      try {
+        const r = await uploadFpkDownload(file);
+        setLocalFpk({ name: r.name });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '上传安装包失败');
+      }
+    };
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
   // 详情类失败（向导/依赖/许可）已由弹窗接管 → handleUpdate 的 catch 不再重复报错。
   const updateDetailHandledRef = useRef(false);
+  // 0.6.587：被用户取消的卡片 key —— await 返回后据此中断「stage→向导→安装」后续流程。
+  const canceledKeysRef = useRef<Set<string>>(new Set());
+  // 0.6.590：本地已确认取消的卡片 → 一段时间内忽略该卡后续进度事件（避免 UI 弹回「下载中」）。
+  const suppressOpsRef = useRef<Map<string, number>>(new Map());
   // 0.6.269：源声明的安装向导（moo.json wizard.fields）——先收集、后走 FPK 探测流；
   // 收集值暂存 ref，最终在 runInstall 调用点与 FPK 向导参数合并（?wizard= 契约）。
   const [sourceWizardApp, setSourceWizardApp] = useState<AppInfo | null>(null);
@@ -545,6 +619,8 @@ const App: React.FC = () => {
   // 每次数据加载后重新洗牌（setShuffleTick），同一次会话内顺序稳定
   //（切 tab 返回不重洗，记住的滚动位置仍落在同一应用上）。
   const [shuffleTick, setShuffleTick] = useState(0);
+  // 0.6.594：首屏洗牌只做一次（见 loadApps）；后续数据刷新保持列表顺序。
+  const shuffledOnceRef = useRef(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   // 发现页「收藏列表」区：默认折叠，点「展开」显示收藏应用网格
   const [favExpanded, setFavExpanded] = useState(false);
@@ -757,19 +833,22 @@ const App: React.FC = () => {
   // 命中「同一应用已有操作」时的统一反馈（此前静默 return，用户以为没点动）。
   // id 固定 → 连点只会刷新同一条提示，不会刷屏。
   const busyHint = useCallback((app: AppInfo) => {
-    const op = appOperationsRef.current.get(app.appname);
+    // 0.6.586：同名卡按 appname 找“是否在处理”，但进度只画在发起卡上（opForApp）。
+    const op = busyOpForApp(appOperationsRef.current, app);
     const pct = op?.progress ? Math.round(op.progress) : 0;
     toast.info(`「${app.display_name}」正在处理中${pct > 0 ? `（${pct}%）` : ''}，请稍候`, {
       id: `busy-${app.appname}`,
     });
   }, []);
 
-  const setAppOp = useCallback((appname: string, op: AppOperation | null) => {
+  const setAppOp = useCallback((key: string, op: AppOperation | null) => {
     mutateAppOps(prev => {
       if (op === null) {
-        prev.delete(appname);
+        prev.delete(key);
       } else {
-        prev.set(appname, op);
+        // 新操作开始 → 解除上一轮取消留下的抑制
+        suppressOpsRef.current.delete(key);
+        prev.set(key, op);
       }
       return prev;
     });
@@ -825,7 +904,20 @@ const App: React.FC = () => {
       // 稳定合并：内容未变的条目复用旧对象引用（见 lib/stableApps.ts）——
       // memo 化行跳过重渲染，无变化的全量刷新主线程开销从数百 ms 降到 ~ms。
       setApps(prev => stableApps(prev, data.apps).list);
-      setShuffleTick(t => t + 1); // 新数据 → 重新洗牌（随机展示，322R4 回退 321 最早态）
+      // 0.6.611：源视图下同步刷新「该源显式上下文」（目录重建后同一轮对齐；
+      // 失败保持旧值/回落客户端过滤，不打断主列表）。
+      if (sourceOnly?.id) {
+        fetchApps(sourceOnly.id)
+          .then(d => setSourceApps(d.apps || []))
+          .catch(() => setSourceApps(null));
+      }
+      // 0.6.594（用户实报）：随机展示只在首屏数据到达时洗一次。此前每次 loadApps
+      // （安装/更新/轮询/关详情）都重洗，装完应用退出详情后列表顺序整体跳变，
+      // 用户找不到刚才那张卡。后续刷新沿用既有位次，新卡排末尾（rank 缺省）。
+      if (!shuffledOnceRef.current && data.apps.length > 0) {
+        shuffledOnceRef.current = true;
+        setShuffleTick(t => t + 1);
+      }
       setUpgradeAllowed(data.upgrade_allowed !== false);
       setLastCheck(data.last_check);
       loadDedup(); // 目录变了 → 去重策略回读（两档）
@@ -1034,6 +1126,24 @@ const App: React.FC = () => {
 
   const createSSEHandler = useCallback((app: AppInfo, operation: 'install' | 'update' | 'uninstall'): SSECallback => (data) => {
     const appname = app.appname;
+    const key = appOpKey(app); // 0.6.586：进度只落在发起卡（源+appname）
+    // 0.6.590（用户实报「取消后 UI 反应很慢、一直提示」）：取消是本地先行确认的，
+    // 后端真正停下前还会继续推 running 事件——这段时间直接丢弃，免得卡片弹回
+    // 「下载中 xx%」。收到终态事件即解除抑制。
+    const supAt = suppressOpsRef.current.get(key);
+    if (supAt && Date.now() - supAt < 120000) {
+      if (data.step === 'canceled' || data.step === 'done' || data.step === 'error') {
+        suppressOpsRef.current.delete(key);
+        if (data.step !== 'canceled') loadApps();
+      }
+      return;
+    }
+    // 0.6.587：服务端事件带 op id → 记到当前操作上，供「取消」调 /api/ops/{id}/cancel。
+    const opId = typeof (data as { id?: string }).id === 'string' ? (data as { id?: string }).id : undefined;
+    if (opId) {
+      const cur = appOperationsRef.current.get(key);
+      if (cur && cur.id !== opId) setAppOp(key, { ...cur, id: opId });
+    }
 
     if (data.step === 'self_update') {
       setSelfUpdateActive(true);
@@ -1045,12 +1155,28 @@ const App: React.FC = () => {
     }
 
     if (data.step === 'error') {
+      // 0.6.616（B1）：后端 busy=true + existing_op =「同一应用已有操作在跑」，
+      // 本次提交被拒但**不是失败**（用户连点同名卡/另一源的同名卡时最常遇到）。
+      // 进度层切到那条操作（client 会继续跟随它，直到它自己的 done/error），
+      // 并明确告诉用户「已切换到该进度」——此前这里直接报错，用户以为操作失败。
+      if (data.busy === true && data.existing_op) {
+        setAppOp(key, {
+          id: data.existing_op,
+          step: 'starting',
+          progress: 0,
+          message: '已有同应用操作在进行，已切换到该进度',
+        });
+        toast.info(`「${app.display_name}」已有操作在进行，已切换到该进度`, {
+          id: `busy-switch-${app.appname}`,
+        });
+        return;
+      }
       // 0.6.5xx：官方 cloud 升级需要「升级确认」（向导必填项）——后端随 error
       // 事件带 detail.wizard_required（含完整向导定义），这里弹窗收集参数重试，
       // 不当作失败上报（此前用户只会看到「需要先完成升级确认（必填：xxx）」文本）。
       if (operation === 'update' && data.detail?.kind === 'wizard_required' && data.detail.wizard) {
         updateDetailHandledRef.current = true;
-        setAppOp(appname, null);
+        setAppOp(key, null);
         setUpdateWizardApp(app);
         setUpdateWizardDef(data.detail.wizard);
         setUpdateWizardMissing(data.detail.missing ?? []);
@@ -1061,11 +1187,11 @@ const App: React.FC = () => {
       if (operation === 'update' && data.detail
           && (data.detail.kind === 'dependency_blocked' || data.detail.kind === 'license_required')) {
         updateDetailHandledRef.current = true;
-        setAppOp(appname, null);
+        setAppOp(key, null);
         setUpdateBlocked({ app, detail: data.detail });
         return;
       }
-      const lastStep = appOperationsRef.current.get(appname)?.step || 'starting';
+      const lastStep = appOperationsRef.current.get(key)?.step || 'starting';
       toast.error(data.message || data.error || '发生未知错误', {
         duration: 8000, // 带「上报」操作的错误通知留足点击时间，其余通知 3 秒自动消失
         action: {
@@ -1073,32 +1199,47 @@ const App: React.FC = () => {
           onClick: () => setReportTarget({ app: appname, step: lastStep, error: data.message || data.error || '发生未知错误' })
         }
       });
-      setAppOp(appname, null);
+      uninstallPurgeRef.current.delete(key);
+      setAppOp(key, null);
+      loadApps();
+      return;
+    }
+
+    if (data.step === 'canceled') {
+      // 0.6.587：后端真取消后的终态（此前只断 SSE，前端无从得知）。
+      canceledKeysRef.current.add(key);
+      setAppOp(key, null);
+      toast.info('已取消下载');
       loadApps();
       return;
     }
 
     if (data.step === 'done') {
-      setAppOp(appname, null);
+      setAppOp(key, null);
       loadApps();
 
       if (operation === 'uninstall') {
-        toast.success(`${app.display_name} 已卸载`);
+        // 0.6.615：明确告诉用户数据到底删没删（deleteData 只影响这一步，不影响卸载本身）。
+        const purged = uninstallPurgeRef.current.delete(key);
+        toast.success(purged ? `${app.display_name} 已卸载并删除数据` : `${app.display_name} 已卸载（数据已保留）`);
       }
       // 安装/更新成功不再弹大弹窗（0.6.119 用户定稿「安装成功的这个大弹窗就不要了」）：
       // 顶部通知栏统一提示「XX 安装成功」（BackgroundTasksIndicator 监听任务终态）。
       return;
     }
 
-    setAppOp(appname, {
+    setAppOp(key, {
+      id: opId || appOperationsRef.current.get(key)?.id,
       step: data.step || 'processing',
+      // 0.6.589：后端推断的阶段（download = 可取消），见 canCancelOp
+      phase: (data as { phase?: string }).phase,
       progress: data.progress || 0,
       message: data.message || translateStep(data.step),
       speed: data.speed,
       downloaded: data.downloaded,
       total: data.total,
     });
-  }, [setAppOp]);
+  }, [setAppOp, loadApps]);
 
   const handleCheck = async () => {
     setChecking(true);
@@ -1114,9 +1255,9 @@ const App: React.FC = () => {
   };
 
   const runInstall = useCallback(async (app: AppInfo, wizard?: WizardParam[], panel?: PanelInstallParams, bypassConflict = false) => {
-    const appname = app.appname;
+    const key = appOpKey(app);
     // Guard: prevent double-trigger overwriting an in-flight operation's cancel handle.
-    if (appOperationsRef.current.has(appname)) { busyHint(app); return; }
+    if (busyOpForApp(appOperationsRef.current, app)) { busyHint(app); return; }
 
     // 0.6.312 B2：安装冲突（同名组已有已装卡）→ 四分支对话框显式裁决
     //（bypassConflict = 用户在对话框里已裁决「仍要安装」）。
@@ -1127,8 +1268,8 @@ const App: React.FC = () => {
     }
 
     const handler = createSSEHandler(app, 'install');
-    const handle = installApp(appname, handler, wizard, panel);
-    setAppOp(appname, {
+    const handle = installApp(key, handler, wizard, panel);
+    setAppOp(key, {
       step: 'starting',
       progress: 0,
       message: `正在安装 ${app.display_name}...`,
@@ -1137,10 +1278,14 @@ const App: React.FC = () => {
 
     try {
       await handle.promise;
+      if (canceledKeysRef.current.delete(key)) {
+        setAppOp(key, null);
+        return;
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         toast.info('已取消');
-        setAppOp(appname, null);
+        setAppOp(key, null);
         return;
       }
       // Self-update path: backend kills itself; SSE drop is expected ONLY
@@ -1152,7 +1297,7 @@ const App: React.FC = () => {
       // 详情类失败已被弹窗接管（createSSEHandler 里置位）：不报错
       if (updateDetailHandledRef.current) {
         updateDetailHandledRef.current = false;
-        setAppOp(appname, null);
+        setAppOp(key, null);
         loadApps();
         return;
       }
@@ -1161,7 +1306,7 @@ const App: React.FC = () => {
       const bg = error as { background?: boolean; opId?: string } | null;
       if (bg && bg.background === true) {
         toast.info('连接中断，操作仍在后台继续，正在刷新…');
-        setAppOp(appname, null);
+        setAppOp(key, null);
         window.setTimeout(() => { void loadApps(); }, 3000);
         window.setTimeout(() => { void loadApps(); }, 10000);
         return;
@@ -1177,9 +1322,11 @@ const App: React.FC = () => {
       // loadApps，这里补一次确定性重拉（badge/目录状态自愈）
       loadApps();
     } finally {
-      const hadOperation = appOperationsRef.current.has(appname);
+      // 失败/中断路径清掉「删除数据」标记，避免下次卸载误报「已删除数据」。
+      uninstallPurgeRef.current.delete(key);
+      const hadOperation = appOperationsRef.current.has(key);
       mutateAppOps(prev => {
-        if (prev.has(appname)) prev.delete(appname);
+        if (prev.has(key)) prev.delete(key);
         return prev;
       });
       // Skip loadApps during self-update: the server is restarting and the
@@ -1199,10 +1346,11 @@ const App: React.FC = () => {
   const continueInstall = useCallback(async (app: AppInfo) => {
     const pending = pendingSourceParamsRef.current;
     const appname = app.appname;
-    if (appOperationsRef.current.has(appname)) { busyHint(app); return; }
+    const key = appOpKey(app);
+    if (busyOpForApp(appOperationsRef.current, app)) { busyHint(app); return; }
     const handler = createSSEHandler(app, 'install');
-    const handle = stageApp(appname, handler);
-    setAppOp(appname, {
+    const handle = stageApp(key, handler);
+    setAppOp(key, {
       step: 'starting',
       progress: 0,
       message: `正在下载 ${app.display_name}…`,
@@ -1210,14 +1358,21 @@ const App: React.FC = () => {
     });
     try {
       await handle.promise;
+      if (canceledKeysRef.current.delete(key)) {
+        setAppOp(key, null);
+        return;
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         toast.info('已取消');
-        setAppOp(appname, null);
+        setAppOp(key, null);
         return;
       }
       console.error(error);
-      toast.error('下载失败', {
+      // 0.6.587：stage 失败（如 501「官方云通道无需独立下载阶段」/网络错误）必须清掉操作态，
+      // 否则胶囊永远停在「正在下载… 0%」且没有取消入口（用户实报）。
+      setAppOp(key, null);
+      toast.error(error instanceof Error && error.message ? error.message : '下载失败', {
         action: {
           label: '上报',
           onClick: () => setReportTarget({ app: appname, step: 'stage', error: error instanceof Error ? error.message : String(error) })
@@ -1230,7 +1385,7 @@ const App: React.FC = () => {
     // 任何意外都回落直装（与 0.6.269 行为一致）。
     let w: AppWizard | null = null;
     try {
-      w = await fetchWizard(appname);
+      w = await fetchWizard(key);
     } catch {
       w = null;
     }
@@ -1260,25 +1415,75 @@ const App: React.FC = () => {
     void runInstall(app, pending && pending.length ? pending : undefined, undefined, true);
   }, [installConflict, runInstall]);
 
-  const handleInstall = useCallback(async (app: AppInfo) => {
-    if (appOperationsRef.current.has(app.appname)) { busyHint(app); return; }
-
-    // 官方应用中心源：走面板 cloud 通道。先拉详情+依赖（依赖弹窗数据），
-    // 失败必须提示而不是静默回退（回退到 FPK 通道会 404/死循环，无意义）。
-    if (app.source === 'fnos-official') {
-      setPanelApp(app);
-      setPanelLoading(true);
-      setPanelDetail(null);
-      try {
-        const d = await fetchPanelDetail(app.appname);
-        setPanelDetail(d);
-      } catch (err) {
-        setPanelApp(null);
-        setPanelLoading(false);
-        toast.error(err instanceof Error ? err.message : '获取官方应用详情失败');
+  /** 0.6.595：官方应用（fnos-official）安装主流程 = 与社区通道一致
+      「先下载 → 再弹安装确认（卷/依赖）→ 平台向导 → 安装」。
+      用户原话（2026-11-30）：「社区先走下载再弹向导页面 飞牛官方先弹向导再走下载安装
+      这个也要修 下下载再弹向导 安装」。
+      先跑 stage SSE（后端走 app-center daemon 下载，进度 5→90，卡片/详情可见、可取消），
+      下载完成后才拉 panel-detail 弹确认框；确认后的向导由后端幂等快路径秒回，
+      不会二次下载。 */
+  const continueOfficialInstall = useCallback(async (app: AppInfo) => {
+    const appname = app.appname;
+    const key = appOpKey(app);
+    if (busyOpForApp(appOperationsRef.current, app)) { busyHint(app); return; }
+    const handler = createSSEHandler(app, 'install');
+    const handle = stageApp(key, handler);
+    setAppOp(key, {
+      step: 'starting',
+      progress: 0,
+      message: `正在下载 ${app.display_name}…`,
+      cancel: handle.cancel,
+    });
+    try {
+      await handle.promise;
+      if (canceledKeysRef.current.delete(key)) {
+        setAppOp(key, null);
         return;
       }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        toast.info('已取消');
+        setAppOp(key, null);
+        return;
+      }
+      console.error(error);
+      // 下载失败必须清掉操作态（否则胶囊停在「正在下载… 0%」且无取消入口）。
+      setAppOp(key, null);
+      toast.error(error instanceof Error && error.message ? error.message : '下载失败', {
+        action: {
+          label: '上报',
+          onClick: () => setReportTarget({ app: appname, step: 'stage', error: error instanceof Error ? error.message : String(error) })
+        }
+      });
+      loadApps();
+      return;
+    }
+    setAppOp(key, null);
+    // 包已落盘 → 才弹安装确认（卷/依赖）。详情失败必须提示而不是静默回退
+    //（回退到 FPK 通道会 404/死循环，无意义）。
+    setPanelApp(app);
+    setPanelLoading(true);
+    setPanelDetail(null);
+    try {
+      const d = await fetchPanelDetail(appname);
+      setPanelDetail(d);
+    } catch (err) {
+      setPanelApp(null);
       setPanelLoading(false);
+      toast.error(err instanceof Error ? err.message : '获取官方应用详情失败');
+      return;
+    }
+    setPanelLoading(false);
+  }, [createSSEHandler, setAppOp, loadApps]);
+
+  const handleInstall = useCallback(async (app: AppInfo) => {
+    if (busyOpForApp(appOperationsRef.current, app)) { busyHint(app); return; }
+
+    // 官方应用中心源：走面板 cloud 通道。0.6.595 起与社区同一节奏——
+    // 先下载（进度可见、可取消），下载完成才弹卷/依赖确认框。
+    // 失败必须提示而不是静默回退（回退到 FPK 通道会 404/死循环，无意义）。
+    if (app.source === 'fnos-official') {
+      void continueOfficialInstall(app);
       return;
     }
 
@@ -1289,17 +1494,17 @@ const App: React.FC = () => {
       return;
     }
     void continueInstall(app);
-  }, [continueInstall]);
+  }, [continueInstall, continueOfficialInstall]);
 
   const handleUpdate = useCallback(async (app: AppInfo, wizard?: WizardParam[], stopDeps?: boolean) => {
-    const appname = app.appname;
-    if (appOperationsRef.current.has(appname)) { busyHint(app); return; }
+    const key = appOpKey(app);
+    if (busyOpForApp(appOperationsRef.current, app)) { busyHint(app); return; }
 
     const handler = createSSEHandler(app, 'update');
     // 0.6.547：stopDeps 交给后端在同一个操作里完成「停依赖→升级→恢复」，
     // 不再由前端逐个 stop（关浏览器/SSE 中断时前端没有机会恢复）。
-    const handle = updateApp(appname, handler, wizard, stopDeps);
-    setAppOp(appname, {
+    const handle = updateApp(key, handler, wizard, stopDeps);
+    setAppOp(key, {
       step: 'starting',
       progress: 0,
       message: `正在更新 ${app.display_name}...`,
@@ -1308,10 +1513,14 @@ const App: React.FC = () => {
 
     try {
       await handle.promise;
+      if (canceledKeysRef.current.delete(key)) {
+        setAppOp(key, null);
+        return;
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         toast.info('已取消');
-        setAppOp(appname, null);
+        setAppOp(key, null);
         return;
       }
       if (selfUpdateRestartSeenRef.current) {
@@ -1320,7 +1529,7 @@ const App: React.FC = () => {
       // 详情类失败已被弹窗接管（createSSEHandler 里置位）：不报错
       if (updateDetailHandledRef.current) {
         updateDetailHandledRef.current = false;
-        setAppOp(appname, null);
+        setAppOp(key, null);
         loadApps();
         return;
       }
@@ -1329,7 +1538,7 @@ const App: React.FC = () => {
       const bg = error as { background?: boolean; opId?: string } | null;
       if (bg && bg.background === true) {
         toast.info('连接中断，操作仍在后台继续，正在刷新…');
-        setAppOp(appname, null);
+        setAppOp(key, null);
         window.setTimeout(() => { void loadApps(); }, 3000);
         window.setTimeout(() => { void loadApps(); }, 10000);
         return;
@@ -1351,9 +1560,11 @@ const App: React.FC = () => {
       // 旧值被跳过 → badge 残留，用户循环点击。这里补一次确定性重拉。
       loadApps();
     } finally {
-      const hadOperation = appOperationsRef.current.has(appname);
+      // 失败/中断路径清掉「删除数据」标记，避免下次卸载误报「已删除数据」。
+      uninstallPurgeRef.current.delete(key);
+      const hadOperation = appOperationsRef.current.has(key);
       mutateAppOps(prev => {
-        if (prev.has(appname)) prev.delete(appname);
+        if (prev.has(key)) prev.delete(key);
         return prev;
       });
       if (hadOperation && !selfUpdateActiveRef.current) {
@@ -1364,31 +1575,35 @@ const App: React.FC = () => {
 
   // 卸载 = 破坏性操作：⋯ 菜单内「卸载」点一次变红、再点一次才执行（0.6.536 用户令：
   // 不再弹 AlertDialog，改为与设置页删除同款二次确认）。
-  const performUninstall = useCallback(async (app: AppInfo) => {
-    const appname = app.appname;
+  const performUninstall = useCallback(async (app: AppInfo, deleteData: boolean) => {
+    const key = appOpKey(app);
     const handler = createSSEHandler(app, 'uninstall');
+    if (deleteData) uninstallPurgeRef.current.add(key);
+    else uninstallPurgeRef.current.delete(key);
 
-    setAppOp(appname, {
+    setAppOp(key, {
       step: 'uninstalling',
       progress: 0,
-      message: `正在卸载 ${app.display_name}...`,
+      message: deleteData
+        ? `正在卸载 ${app.display_name}（并删除数据）...`
+        : `正在卸载 ${app.display_name}...`,
     });
 
-    const handle = uninstallApp(appname, handler);
+    const handle = uninstallApp(key, handler, deleteData);
 
     try {
       await handle.promise;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         toast.info('已取消');
-        setAppOp(appname, null);
+        setAppOp(key, null);
         return;
       }
       // SSE_RESUME（审计 G2）：卸载同样可能断流——操作在后台跑完时不再报「卸载请求失败」。
       const bg = error as { background?: boolean; opId?: string } | null;
       if (bg && bg.background === true) {
         toast.info('连接中断，卸载仍在后台继续，正在刷新…');
-        setAppOp(appname, null);
+        setAppOp(key, null);
         window.setTimeout(() => { void loadApps(); }, 3000);
         window.setTimeout(() => { void loadApps(); }, 10000);
         return;
@@ -1401,9 +1616,11 @@ const App: React.FC = () => {
         }
       });
     } finally {
-      const hadOperation = appOperationsRef.current.has(appname);
+      // 失败/中断路径清掉「删除数据」标记，避免下次卸载误报「已删除数据」。
+      uninstallPurgeRef.current.delete(key);
+      const hadOperation = appOperationsRef.current.has(key);
       mutateAppOps(prev => {
-        if (prev.has(appname)) prev.delete(appname);
+        if (prev.has(key)) prev.delete(key);
         return prev;
       });
       if (hadOperation) {
@@ -1413,18 +1630,37 @@ const App: React.FC = () => {
   }, [createSSEHandler, setAppOp]);
 
   const handleUninstall = useCallback((app: AppInfo) => {
-    void performUninstall(app);
-  }, [performUninstall]);
+    // 0.6.615：先弹窗二选一，再由弹窗回调真正执行卸载。
+    setUninstallTarget(app);
+  }, []);
 
   const handleCancelOp = useCallback((app: AppInfo) => {
-    const op = appOperations.get(app.appname);
-    if (op?.cancel) {
-      op.cancel();
-      toast.info('已取消');
-      setAppOp(app.appname, null);
-      loadApps();
+    // 0.6.590（用户实报「每次取消 UI 反应都很慢、一直提示」）：本地先清态——按钮
+    // 立刻消失、进度立刻停，再后台通知后端真取消；失败才回滚提示。
+    const key = appOpKey(app);
+    const op = opForApp(appOperationsRef.current, app);
+    if (!op) return;
+    const id = op.id;
+    const abort = op.cancel;
+    canceledKeysRef.current.add(key);
+    suppressOpsRef.current.set(key, Date.now());
+    setAppOp(key, null);
+    toast.info('已取消下载');
+    loadApps();
+    if (id) {
+      void cancelOp(id).then(
+        () => undefined,
+        (e) => {
+          suppressOpsRef.current.delete(key);
+          toast.error(e instanceof Error ? e.message : '取消失败');
+          loadApps();
+        },
+      );
+      return;
     }
-  }, [appOperations, setAppOp]);
+    // 还没拿到 opID（SSE 首帧未到）：退回本地 abort，服务端操作随后由终态事件收尾。
+    abort?.();
+  }, [setAppOp, loadApps]);
 
   const handleIgnoreUpdate = useCallback(async (app: AppInfo) => {
     try {
@@ -1578,7 +1814,10 @@ const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shuffleTick]);
 
-  const filteredApps = useMemo(() => apps.filter(app => {
+  // 0.6.611（B-DEDUP-TRUESOURCE）：源视图以「显式源上下文」为准（含被去重
+  // 隐藏的卡）；请求未回/失败时回落全量列表 + 客户端过滤（旧行为）。
+  const sourceBase = sourceOnly && sourceApps ? sourceApps : apps;
+  const filteredApps = useMemo(() => sourceBase.filter(app => {
     // 0.6.535：源列表「列表」按钮的精确源筛选（app.source = 源 id/name）
     if (sourceOnly && app.source !== sourceOnly.id) return false;
     // 0.6.326 应用溯源：被禁用的应用从「全部/发现/有更新/搜索/分类」隐藏，
@@ -1644,7 +1883,7 @@ const App: React.FC = () => {
         }
         return 0;
     }
-  }), [apps, activeFilter, activeCategory, searchQuery, sortBy, shuffledRank, sourceKeyMap, sourceOnly]);
+  }), [sourceBase, activeFilter, activeCategory, searchQuery, sortBy, shuffledRank, sourceKeyMap, sourceOnly]);
 
   // 0.6.314r（用户定稿）：发现页前三固定——fnOS Apps → FnDepot → 敲门knock
   //（顺序由后端 /api/recommended 决定，固定不随机）。无论选中哪种排序都恒定
@@ -2454,7 +2693,7 @@ const App: React.FC = () => {
                           <Suspense key={app.key || app.appname} fallback={<WebAppDetailCardSkeleton />}>
                             <WebAppDetailCard
                               app={app}
-                              operation={appOperations.get(app.appname)}
+                              operation={opForApp(appOperations, app)}
                               onInstall={handleInstall}
                               onUpdate={handleUpdate}
                               upgradeAllowed={upgradeAllowed}
@@ -2481,7 +2720,7 @@ const App: React.FC = () => {
                           <div key={app.key || app.appname} className="mb-4 break-inside-avoid">
                           <AppCard
                             app={app}
-                            operation={appOperations.get(app.appname)}
+                            operation={opForApp(appOperations, app)}
                             onInstall={handleInstall}
                             onUpdate={handleUpdate}
                             onUninstall={handleUninstall}
@@ -3214,7 +3453,8 @@ const App: React.FC = () => {
             window.setTimeout(() => { void loadAppsRef.current(); }, 8000);
           }}
           onUninstall={handleUninstall}
-          operation={detailApp ? appOperations.get(detailApp.appname) : undefined}
+          onCancelOp={handleCancelOp}
+          operation={detailApp ? opForApp(appOperations, detailApp) : undefined}
           onSourceFilter={applyTextFilter}
           onAuthorFilter={applyTextFilter}
           onDistributorFilter={applyTextFilter}
@@ -3248,6 +3488,19 @@ const App: React.FC = () => {
           errorMessage={reportTarget?.error || ''}
         />
       </Suspense>
+
+      {/* 0.6.615（用户令）：卸载弹窗二选一（保留数据 / 删除数据）。
+          点「取消」只关弹窗，不发起任何卸载请求。 */}
+      <UninstallDialog
+        app={uninstallTarget}
+        open={!!uninstallTarget}
+        onOpenChange={(open) => { if (!open) setUninstallTarget(null); }}
+        onConfirm={(deleteData) => {
+          const target = uninstallTarget;
+          setUninstallTarget(null);
+          if (target) void performUninstall(target, deleteData);
+        }}
+      />
 
       {/* 0.6.325 C6（用户令）：「下载」列表弹窗——浮在主页上方（居中卡片、遮罩 45%、
           四周留边，非全屏）；列表段复用共用 FpkDownloads（挂载自取数、行内安装/
@@ -3300,6 +3553,18 @@ const App: React.FC = () => {
           </div>
         </DialogContent>
       </Dialog>
+      {localFpk && (
+        <LocalFpkInstall target={localFpk} onClose={() => setLocalFpk(null)} />
+      )}
+      {dragFpk && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-background/70 backdrop-blur-sm">
+          <div className="rounded-xl border-2 border-dashed border-primary/60 px-10 py-8 text-center">
+            <Download className="mx-auto mb-3 h-8 w-8 text-primary" />
+            <p className="text-sm font-medium">松手即可安装该 FPK</p>
+            <p className="mt-1 text-xs text-muted-foreground">仅接受 .fpk 安装包</p>
+          </div>
+        </div>
+      )}
       {/* 通知栏（对齐 fn-knock 模式）：顶部居中、3 秒自动消失；
           visibleToasts=1 = 同一时刻只显示最新 1 条，其余排队折叠隐藏
           （前一条消失后自动顶上来），绝不出现多条通知栏上下排列 */}

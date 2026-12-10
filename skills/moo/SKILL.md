@@ -106,4 +106,4 @@ sh skills/install-cross-agent.sh --target agents-md --apply      # AGENTS.md
 
 - 默认 dry-run，`--apply` 才写入；`--link` 用软链；`--dest` 自定义目录。
 - 配置走环境变量：`MOO_API_BASE`（默认 `http://127.0.0.1:38100/api`）、`MOO_COOKIE`（面板会话，可选）。
-- **端口**：API 是 **38100**（`MOO_WEB_PORT` 可覆盖）；**38101 是 pprof 调试端口**，调 `/api/*` 会 404。
+- **端口**：API 是 **38100**（`MOO_WEB_PORT` 可覆盖）；**38101 是 pprof 调试端口，2026-11-28 起默认关闭**（`MOO_PPROF_PORT` 或数据目录 `pprof.enable` 才开，见 references/troubleshooting.md §11），调 `/api/*` 会 404。

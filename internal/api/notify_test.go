@@ -129,6 +129,7 @@ func TestNotifySettingsRoundTrip(t *testing.T) {
 // 回显参数（****尾4位）+渠道 ID，后端必须回填存储真实值再发送——不能把打码串
 // 当 URL POST（unsupported protocol scheme）。
 func TestNotifyChannelDraftTestMaskedBackfill(t *testing.T) {
+	useTestSealer(t)
 	t.Setenv("MOO_DATA", t.TempDir())
 	cfg := &config.Config{}
 	s := &Server{Cfg: cfg}
@@ -172,6 +173,7 @@ func TestNotifyChannelDraftTestMaskedBackfill(t *testing.T) {
 
 // TestNotifyChannelsCRUD 渠道增删改查 + 脱敏 + 测试路由存在性。
 func TestNotifyChannelsCRUD(t *testing.T) {
+	useTestSealer(t)
 	t.Setenv("MOO_DATA", t.TempDir())
 	cfg := &config.Config{}
 	s := &Server{Cfg: cfg}
@@ -445,6 +447,7 @@ func TestNotifyViewBaseRoundTrip(t *testing.T) {
 
 // TestNotifyChannelFormatPUT 0.6.144 回归：PUT 更新渠道必须持久化 format。
 func TestNotifyChannelFormatPUT(t *testing.T) {
+	useTestSealer(t)
 	t.Setenv("MOO_DATA", t.TempDir())
 	cfg := &config.Config{}
 	s := &Server{Cfg: cfg}

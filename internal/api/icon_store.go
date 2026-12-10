@@ -37,9 +37,12 @@ const (
 	// 机械盘深滚未命中内存时靠 page cache 兜底）。env MOO_ICON_MEM_MAX
 	// 可覆盖（0=禁用，1024=旧行为）。
 	iconMemMax = 256
-	// 磁盘层 LRU 上限（2000 文件 ≈ ~40MB，正常 NAS 的 page cache 装得下）
+	// 磁盘层 LRU 上限。0.6.580：2000 → 4096。目录已涨到 2782 卡，2000 让
+	// 792 张（28.5%）永远缺失 → 每 30min 预热轮「补 240 / 淘汰 240」反复抖动，
+	// 冷卡现抓上游实测 1.8–3s。4096 = 目录 2782 + 版本换代余量；按均值 33KB
+	// 估约 +70MB 磁盘（**仅磁盘，内存层不受影响**）。磁盘满时另有 LRU 兜底。
 	iconDiskTTL = 7 * 24 * time.Hour
-	iconDiskMax = 2000
+	iconDiskMax = 4096
 	// 负缓存 TTL
 	iconNegTTL = 30 * time.Minute
 	// 预热并发：3（而非 NS 的 6）——每应用最多 9 个候选并发，6 路预热
@@ -53,7 +56,9 @@ const (
 	// 压不住大图。两道闸门：
 	//   · 单条 > iconMemEntryMax 不进内存（只走磁盘，一张大图不再挤掉几十张小图）
 	//   · 总量 > iconMemMaxBytes 按最旧淘汰（与条数上限取更小者，目标堆 ≤80MB）
-	iconMemMaxBytes = 24 << 20
+	// 0.6.580：24MB → 16MB（用户令「内存绝对不能占太高」）。条数上限仍是 256，
+	// 均值 33KB 时实际常驻 ~8MB，字节闸门只防大图堆积；收紧后单层最坏 16MB。
+	iconMemMaxBytes = 16 << 20
 	iconMemEntryMax = 256 << 10
 )
 

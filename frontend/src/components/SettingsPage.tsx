@@ -6,6 +6,7 @@ import { ChangelogPager } from './ChangelogPager';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { isNoticeLayerInteract } from '../lib/noticeOutside';
 import { useKeyboardDock, useMobileDesktopSim } from '../lib/hooks';
+import { keyboardDialogStyle } from '../lib/keyboardGeometry';
 import {
   Dialog,
   DialogContent,
@@ -1033,6 +1034,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   const [proxyUrl, setProxyUrl] = useState<string>('');
   const [proxyTesting, setProxyTesting] = useState<boolean>(false);
   const [installVolume, setInstallVolume] = useState<number>(0);
+  // 0.6.613：安装后自动启动（后端未给值时按默认 true）
+  const [installAutoStart, setInstallAutoStart] = useState<boolean>(true);
   const [volumeOptions, setVolumeOptions] = useState<VolumeOption[]>([]);
   // 自动更新应用（周期检查发现更新时后台自动安装，无需打开应用）
   const [autoUpdate, setAutoUpdate] = useState<boolean>(false);
@@ -1084,6 +1087,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   const [browseEntries, setBrowseEntries] = useState<{ name: string; path: string }[]>([]);
   const [browseLoading, setBrowseLoading] = useState(false);
   const [fpkDir, setFpkDir] = useState<string>('');
+  // 0.6.617（FnDepot#27）：下载目录可写性。false = 红字提示（安装会自动回退数据目录）。
+  const [ddWritable, setDdWritable] = useState(true);
+  const [ddError, setDdError] = useState('');
   // 列表段（FpkDownloads）刷新信号：自增即静默重拉（上传完成/保存设置/切换目录）
   const [fpkRefreshSignal, setFpkRefreshSignal] = useState(0);
   const [storeInfo, setStoreInfo] = useState<StoreUpdateInfo | null>(null);
@@ -1227,14 +1233,11 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
       return false;
     }
   })();
-  const dialogKeyboardStyle: React.CSSProperties | undefined =
-    !narrowViewport
-      ? undefined
-      : kbOpen && kbBaseH > 240 && vkbRealOpen
-        ? { top: 0, height: kbBaseH, bottom: 'auto' }
-        : kbVvHeight > 240
-          ? { top: 0, left: 0, right: 0, bottom: 'auto', height: kbVvHeight }
-          : undefined;
+  // 0.6.598：几何决策抽到 lib/keyboardGeometry 便于单测；行为逐字等价，
+  // 唯一变化是 clip 型分支的 top 补偿 visualViewport.offsetTop（见该文件注释）。
+  const dialogKeyboardStyle = keyboardDialogStyle({
+    narrowViewport, kbOpen, kbBaseH, vkbRealOpen, kbVvTop, kbVvHeight,
+  });
 
   // 0.6.222：键盘几何调试浮层（**长按顶部版本号 chip** 切换显示）。
   // 用于真机排查「保存按钮位置」类问题：一张截图即可拿到 innerHeight /
@@ -1269,21 +1272,27 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     return () => window.clearInterval(id);
   }, [kbDebug, kbOpen, kbVvHeight, kbVvTop]);
 
-  // 0.6.225：键盘弹出后，若聚焦的输入框恰好落在键盘覆盖区（看不到），
-  // 只做**最小滚动**把它带进可见区；布局与保存按钮位置不受影响。
+  // 0.6.225 起：键盘弹出后，若聚焦的输入框落在键盘覆盖区（看不到），做最小滚动。
+  // 0.6.598（用户报「输入框漂移/看不到」）：旧判据用 window.innerHeight
+  // （layout viewport，iOS 键盘弹起后并不缩小）→ 永远判"可见"、不滚动。
+  // 改用 visualViewport 的真实可视区（offsetTop 可能是滚动补偿），并把等待
+  // 从 140ms 提到 340ms（键盘动画结束、vv 稳定）。vv 尺寸/偏移变化会重跑。
   useEffect(() => {
     if (!kbOpen) return;
     const t = window.setTimeout(() => {
       const el = document.activeElement as HTMLElement | null;
-      if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
+      if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable)) return;
+      const vv = window.visualViewport;
+      const visTop = vv ? vv.offsetTop : 0;
+      const visBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
       const r = el.getBoundingClientRect();
-      const visibleBottom = window.innerHeight; // 0.6.225：布局视口 = 键盘顶边（resize 壳）
-      if (r.bottom > visibleBottom || r.top < 0) {
-        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (r.bottom > visBottom - 8 || r.top < visTop + 8) {
+        // block:'center' 让输入框停在可视区中部，键盘上方仍留阅读余量
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }
-    }, 140);
+    }, 340);
     return () => window.clearTimeout(t);
-  }, [kbOpen]);
+  }, [kbOpen, kbVvTop, kbVvHeight]);
 
   // FPK 下载目录轻量同步（0.6.325 C4：列表本体在 FpkDownloads 组件内自拉，
   // 设置页只需 dir 给目录选择卡；上传/保存/切目录后另经 refreshSignal 重拉列表）
@@ -1329,6 +1338,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     try {
       await updateSettings({ download_dir: path });
       toast.success('已切换 FPK 下载目录（已有缓存已迁移）');
+      // 0.6.617：切换成功后先清红字，下一次 loadSettings 会用真实探测结果覆盖
+      setDdWritable(true);
+      setDdError('');
       loadFpkDir();
       setFpkRefreshSignal((n) => n + 1); // 目录已迁移 → 列表段重拉
     } catch (e) {
@@ -1960,6 +1972,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         setProxyEnabled(!!settings.proxy_enabled);
         setProxyUrl(settings.proxy_url || '');
         setInstallVolume(settings.install_volume || 0);
+        setInstallAutoStart(settings.install_auto_start !== false);
+        // 0.6.617：目录不可写时给出红字（后端已在 /api/settings 探测，60s 缓存）
+        setDdWritable(settings.download_dir_writable !== false);
+        setDdError(settings.download_dir_error || '');
         setVolumeOptions(settings.volume_options || []);
         setAutoUpdate(!!settings.auto_update);
         // 0.6.326x：auto_correct 已并入 update_policy（服务端读旧配置自动迁移）。
@@ -2084,6 +2100,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         custom_github_mirrors: customGithubMirrors,
         custom_docker_mirrors: customDockerMirrors,
         install_volume: installVolume,
+        install_auto_start: installAutoStart,
         auto_update: autoUpdate,
         update_policy: updatePolicy,
         // 0.6.548：依赖占用策略 + 白名单 + 自动停用时段（时段成对提交）
@@ -3177,6 +3194,14 @@ mdsSim && "mds-sim")}>
                         {dirApplying ? '切换中…' : fpkDir || '选择下载目录…'}
                       </span>
                     </Button>
+                    {/* 0.6.617：目录不可写时红字提示（安装仍会自动回退到数据目录，
+                        不会因为这里配置错了就装不上） */}
+                    {!ddWritable && (
+                      <p className="text-xs text-destructive leading-relaxed">
+                        当前下载目录不可写{ddError ? `（${ddError}）` : ''}。安装/下载会自动改用数据目录下的
+                        downloads，请在下方重新选择可写目录。
+                      </p>
+                    )}
                     {/* 0.6.530（用户令）：目录按钮里已显示完整路径 → 删掉下方
                         「当前生效：<目录>」重复行（同一信息出现两遍）。 */}
                     {/* 0.6.325 C4：已下载列表段抽入 FpkDownloads 组件（state/handler/渲染全在
@@ -3286,14 +3311,29 @@ mdsSim && "mds-sim")}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-0.5 min-w-0">
                         <label className="text-sm font-medium leading-none flex items-center gap-1.5">
-                          <Zap className="h-3.5 w-3.5 text-muted-foreground" />
-                          自动更新应用
+                          <Play className="h-3.5 w-3.5 text-muted-foreground" />
+                          安装后自动启动
                         </label>
                         <p className="text-xs text-muted-foreground">
-                          周期检查时自动在后台安装更新
+                          新装应用完成后立即启动（关闭则装完保持停止，需要时再手动启动）
                         </p>
                       </div>
-                      <Switch checked={autoUpdate} onCheckedChange={setAutoUpdate} className="shrink-0 mt-0.5" />
+                      <Switch checked={installAutoStart} onCheckedChange={setInstallAutoStart} className="shrink-0 mt-0.5" aria-label="安装后自动启动" />
+                    </div>
+
+                    <div className="border-t border-white/10 pt-3 space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-0.5 min-w-0">
+                          <label className="text-sm font-medium leading-none flex items-center gap-1.5">
+                            <Zap className="h-3.5 w-3.5 text-muted-foreground" />
+                            自动更新应用
+                          </label>
+                          <p className="text-xs text-muted-foreground">
+                            周期检查时自动在后台安装更新
+                          </p>
+                        </div>
+                        <Switch checked={autoUpdate} onCheckedChange={setAutoUpdate} className="shrink-0 mt-0.5" />
+                      </div>
                     </div>
 
                     <div className="border-t border-white/10 pt-3 space-y-2">

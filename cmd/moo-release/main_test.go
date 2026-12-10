@@ -152,8 +152,12 @@ func TestCLILocalDirPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(repo, "moo_0.6.377_x86.fpk.minisig")); err != nil {
-		t.Skip("仓库根缺 0.6.377 三件套，跳过真机用例")
+	// 三件套缺任一件都跳过：此前只查 .minisig，包体被清理后仍会跑，
+	// 于是报「本地缺少应用包」——那是夹具缺失，不是 CLI 回归（0.6.614 全量测试抓到）。
+	for _, name := range []string{"moo_0.6.377_x86.fpk", "moo_0.6.377_x86.fpk.sha256", "moo_0.6.377_x86.fpk.minisig"} {
+		if _, err := os.Stat(filepath.Join(repo, name)); err != nil {
+			t.Skip("仓库根缺 0.6.377 三件套，跳过真机用例")
+		}
 	}
 	out, code := runCLI(t, "--tag", "0.6.377", "--arch", "x86", "--local-dir", repo)
 	if code != 0 {

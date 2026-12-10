@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,17 +132,17 @@ func TestDecryptFailureDegrades(t *testing.T) {
 }
 
 // 未注入加密器：保持旧行为（明文读写）。
-func TestNoCodecKeepsPlaintext(t *testing.T) {
+func TestNoCodecRefusesNewPlaintext(t *testing.T) {
+	// 0.6.585（缺陷 ③ 收口）：无加密器时新凭据不再明文落盘，直接拒绝。
 	resetCodec(t)
 	dir := t.TempDir()
 	cfg := Default()
 	cfg.PanelPassword = "plain-pw"
-	if err := cfg.Save(dir); err != nil {
-		t.Fatal(err)
+	if err := cfg.Save(dir); !errors.Is(err, ErrPlaintextSecrets) {
+		t.Fatalf("应拒绝明文落盘，实际 %v", err)
 	}
-	raw, _ := os.ReadFile(Path(dir))
-	if !strings.Contains(string(raw), "plain-pw") {
-		t.Fatalf("无加密器时应明文落盘")
+	if _, err := os.Stat(Path(dir)); !os.IsNotExist(err) {
+		t.Fatal("拒绝时不应创建配置文件")
 	}
 }
 

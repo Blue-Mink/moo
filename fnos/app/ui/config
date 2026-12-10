@@ -8,7 +8,10 @@
             "gatewaySocket": "app.sock",
             "gatewayPrefix": "/app/moo",
             "url": "/app/moo/",
-            "allUsers": false
+            "allUsers": false,
+            "fileTypes": [
+                "fpk"
+            ]
         }
     }
 }

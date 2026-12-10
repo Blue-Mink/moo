@@ -13,10 +13,11 @@ import (
 
 // 状态。
 const (
-	StateQueued  = "queued" // 0.6.346：已入队、等待前一个操作结束
-	StateRunning = "running"
-	StateDone    = "done"
-	StateError   = "error"
+	StateQueued   = "queued" // 0.6.346：已入队、等待前一个操作结束
+	StateRunning  = "running"
+	StateDone     = "done"
+	StateError    = "error"
+	StateCanceled = "canceled" // 0.6.587：用户主动取消（区别于失败）
 )
 
 // Detailer 由错误实现，把结构化细节带到操作终态视图：升级向导缺项、
@@ -59,6 +60,9 @@ type Op struct {
 	// 只存字符串会把类型信息丢掉，判断恒不成立（0.6.542 的「跳过」归类
 	// 因此在真机上从未生效，0.6.544 修）。
 	errVal error
+	// 0.6.587（真取消）：运行中操作的 cancel；用户取消后置 canceled，终态记 canceled。
+	cancel   context.CancelFunc
+	canceled bool
 }
 
 func newOp(kind, target string) *Op {
@@ -110,6 +114,17 @@ func (o *Op) errValue() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.errVal
+}
+
+// setCanceled 终态记为「已取消」（0.6.587）。
+func (o *Op) setCanceled() {
+	o.mu.Lock()
+	o.state = StateCanceled
+	if o.msg == "" {
+		o.msg = "已取消"
+	}
+	o.finishedAt = time.Now()
+	o.mu.Unlock()
 }
 
 func (o *Op) setDone() {
@@ -279,6 +294,47 @@ func (q *Queue) Start(kind, target string, fn RunFn) (View, error) {
 	return op.View(), nil
 }
 
+// ErrOpBusy 表示同一 target 已有长时间操作在跑/排队（0.6.616）。
+var ErrOpBusy = errors.New("该应用已有操作正在进行")
+
+// longKinds 是需要按 target 互斥的操作类型：它们都会进入平台安装/下载闸门，
+// 并发跑同一应用只会互相抢锁、双下载并把失败信息盖来盖去。
+// 启停等短操作不在其中（安装完成后立刻启动是正常序列）。
+var longKinds = map[string]bool{
+	"install": true, "stage": true, "update": true,
+	"upgrade": true, "uninstall": true, "download": true,
+}
+
+// StartUnique 与 Start 相同，但当同一 target 的 longKind 操作已在排队或运行时
+// 直接返回该操作视图与 ErrOpBusy（检查与入队在同一把 q.mu 内，天然防并发双入队）。
+// 不同 appname 不受影响，保留多应用并行下载的既有设计（0.6.346）。
+func (q *Queue) StartUnique(kind, target string, fn RunFn) (View, error) {
+	op := newOp(kind, target)
+	op.mu.Lock()
+	op.state = StateQueued
+	op.mu.Unlock()
+	q.mu.Lock()
+	if longKinds[kind] {
+		for _, p := range q.pending {
+			if p.op.target == target && longKinds[p.op.kind] {
+				q.mu.Unlock()
+				return p.op.View(), ErrOpBusy
+			}
+		}
+		for _, o := range q.running {
+			if o.target == target && longKinds[o.kind] {
+				q.mu.Unlock()
+				return o.View(), ErrOpBusy
+			}
+		}
+	}
+	q.pending = append(q.pending, pendingOp{op: op, fn: fn})
+	q.mu.Unlock()
+	q.pump()
+	q.notify()
+	return op.View(), nil
+}
+
 // pump 在有空闲额度时按顺序取出队首开始执行（调用方不持锁）。
 func (q *Queue) pump() {
 	q.mu.Lock()
@@ -315,6 +371,10 @@ func (q *Queue) activeLocked() int {
 func (q *Queue) run(op *Op, fn RunFn) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
+	// 0.6.587：把 cancel 挂到 op 上，供 /api/ops/{id}/cancel 真中断（此前只断 SSE）。
+	op.mu.Lock()
+	op.cancel = cancel
+	op.mu.Unlock()
 	h := &Handle{
 		Progress: func(msg string, pct float64) { op.update(msg, pct) },
 		detach: func() {
@@ -329,10 +389,19 @@ func (q *Queue) run(op *Op, fn RunFn) {
 		},
 	}
 	err := fn(WithHandle(ctx, h), h.Progress)
-	if err == nil && ctx.Err() == context.DeadlineExceeded {
+	op.mu.Lock()
+	wasCanceled := op.canceled
+	op.mu.Unlock()
+	if wasCanceled {
+		// 用户取消：无论底层返回什么（多为 context.Canceled），终态都是 canceled。
+		op.setCanceled()
+		err = nil
+	} else if err == nil && ctx.Err() == context.DeadlineExceeded {
 		err = fmt.Errorf("操作超时（25 分钟）")
 	}
-	if err != nil {
+	if wasCanceled {
+		// 已按取消结算，跳过错误分支。
+	} else if err != nil {
 		// 包装过的错误（"依赖 X 安装失败: %w"）也要能取到结构化细节。
 		var d Detailer
 		if errors.As(err, &d) {
@@ -359,6 +428,52 @@ func (q *Queue) run(op *Op, fn RunFn) {
 	q.mu.Unlock()
 	q.pump()
 	q.notify() // 终态入 history：落盘（P0-2）
+}
+
+// Cancel 请求取消一个排队中或运行中的操作（0.6.587）。
+// 排队中的直接撤出队列并记 canceled；运行中的取消 ctx，由 run() 收敛终态。
+func (q *Queue) Cancel(id string) (View, error) {
+	q.mu.Lock()
+	for i, p := range q.pending {
+		if p.op.id == id {
+			q.pending = append(q.pending[:i], q.pending[i+1:]...)
+			p.op.mu.Lock()
+			p.op.state = StateCanceled
+			p.op.msg = "已取消"
+			p.op.finishedAt = time.Now()
+			p.op.mu.Unlock()
+			v := p.op.View()
+			q.history = append([]View{v}, q.history...)
+			if len(q.history) > 20 {
+				q.history = q.history[:20]
+			}
+			q.mu.Unlock()
+			q.notify()
+			return v, nil
+		}
+	}
+	var target *Op
+	for _, op := range q.running {
+		if op.id == id {
+			target = op
+			break
+		}
+	}
+	q.mu.Unlock()
+	if target == nil {
+		return View{}, fmt.Errorf("操作不存在或已结束: %s", id)
+	}
+	target.mu.Lock()
+	target.canceled = true
+	target.msg = "正在取消…"
+	c := target.cancel
+	target.mu.Unlock()
+	v := target.View()
+	if c != nil {
+		c()
+	}
+	q.notify()
+	return v, nil
 }
 
 // StartSync 是 Start 的同步版（0.6.312 B1/F1）：提交并等待本操作到终态，

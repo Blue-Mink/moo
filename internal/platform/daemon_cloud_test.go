@@ -82,7 +82,7 @@ func newFakeCloudDaemon(t *testing.T) (*fakeCloudDaemon, string) {
 func TestInstallCloud_DaemonFlowAndBody(t *testing.T) {
 	d, _ := newFakeCloudDaemon(t)
 	var steps []float64
-	err := InstallCloud(context.Background(), "homebox", "188", "0.1.1", 1,
+	err := InstallCloud(context.Background(), "homebox", "188", "0.1.1", 1, true,
 		[]WizardParam{{Key: "x", Value: "y"}}, func(p float64) { steps = append(steps, p) })
 	if err != nil {
 		t.Fatalf("InstallCloud: %v", err)
@@ -118,7 +118,7 @@ func TestInstallCloud_DaemonFlowAndBody(t *testing.T) {
 
 func TestInstallCloud_MissingSourceID(t *testing.T) {
 	_, _ = newFakeCloudDaemon(t)
-	if err := InstallCloud(context.Background(), "homebox", "", "0.1.1", 1, nil, nil); err == nil {
+	if err := InstallCloud(context.Background(), "homebox", "", "0.1.1", 1, true, nil, nil); err == nil {
 		t.Fatal("缺 sourceID 应报错")
 	}
 }
@@ -126,7 +126,7 @@ func TestInstallCloud_MissingSourceID(t *testing.T) {
 func TestInstallCloud_DownloadFails(t *testing.T) {
 	d, _ := newFakeCloudDaemon(t)
 	d.dlFails = true
-	err := InstallCloud(context.Background(), "homebox", "188", "0.1.1", 1, nil, nil)
+	err := InstallCloud(context.Background(), "homebox", "188", "0.1.1", 1, true, nil, nil)
 	if err == nil {
 		t.Fatal("下载失败应报错")
 	}

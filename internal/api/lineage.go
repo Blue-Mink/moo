@@ -597,6 +597,13 @@ func applyUpstreamCorrection(out []AppInfo, byName map[string]platform.Installed
 		if ia, ok := byName[c.AppName]; ok && (ia.SourceID != "" || ia.Source == "official") {
 			continue
 		}
+		// 0.6.593（用户实报：radarr@fnos-official 显示来自 fnos-store 的更新，
+		// 点更新恒报「没有可更新的更高版本」）：官方卡只按官方源版本判定更新。
+		// 官方 key 的更新动作走应用中心通道，只认官方源 / daemon 升级目标，
+		// 跨源目标写在这张卡上必然执行不了 —— 不再纠正它。
+		if c.Source == OfficialSourceID {
+			continue
+		}
 		var s *AppInfo
 		for j := range out {
 			if j == i {

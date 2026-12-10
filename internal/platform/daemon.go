@@ -43,6 +43,7 @@ const (
 	routeInstallTask    = "/rpc/v1/install/task"
 	routeUpdateInfo     = "/rpc/v1/update/info"
 	routeUpdateTask     = "/rpc/v1/update/task"
+	routeUninstallInfo  = "/rpc/v1/uninstall/info"
 	routeUninstallTask  = "/rpc/v1/uninstall/task"
 	routeCommonStatus   = "/rpc/v1/common/status"
 	routeAppInstalled   = "/rpc/v1/app/installed"
@@ -72,6 +73,13 @@ const (
 	// update/info，恒返回 10371；同一应用改 packageType=cloud 即变成 10100
 	// （包未下载）—— 唯一变量是渠道，故按「渠道不匹配」处理。
 	daemonCodeNotAllowUpgrade = 10371
+	// daemonCodeSignatureConfirmation 平台「安装包需要签名确认」：fnOS 1.2.1202
+	// 起，未签名/自签无效的包在 install|update/task 必须回传
+	// systemParameters.signatureConfirmation=packageVerification.fingerprint，
+	// 否则以 10900 拒绝并立即回收任务（2026-12-07 实测）。0.6.609 起安装/更新/
+	// 自动更新三条链路都会自动回传；仍收到 10900 说明平台没给出可确认的指纹
+	// （fail-closed），只能引导用户去应用中心手动安装。
+	daemonCodeSignatureConfirmation = 10900
 )
 
 // isDeterministicReject 判断该错误码是否属于「平台已明确拒绝」。
@@ -80,7 +88,8 @@ const (
 func isDeterministicReject(code int) bool {
 	switch code {
 	case daemonCodeValidation, daemonCodePackageMissing,
-		daemonCodeStatusUnsupported, daemonCodeDependentRunning, daemonCodeWizardRequired:
+		daemonCodeStatusUnsupported, daemonCodeDependentRunning, daemonCodeWizardRequired,
+		daemonCodeSignatureConfirmation:
 		return true
 	}
 	return false
@@ -103,6 +112,8 @@ func daemonCodeHint(code int) string {
 		return "依赖该应用的其他应用正在运行，请先停用它们"
 	case daemonCodeNotAllowUpgrade:
 		return "该应用不允许通过 FPK 渠道升级（通常由官方应用中心安装）；请在应用中心升级，或先卸载再从 Moo 安装"
+	case daemonCodeSignatureConfirmation:
+		return "安装包需要签名确认：请在飞牛应用中心手动安装该 FPK（无需先卸载，数据会保留）"
 	}
 	return ""
 }
@@ -188,6 +199,38 @@ type DepBlocker struct {
 	AppName     string `json:"appName"`
 	DisplayName string `json:"displayName"`
 	Status      string `json:"status"`
+}
+
+// UnmarshalJSON 兼容平台不同接口的字段命名（0.6.613）。
+// stop/check 返回 appName；部分版本/接口给 name 或 app，只认 appName 会得到
+// 空名依赖方——弹窗里显示空白、按名停用也会失败（FnDepot 同款坑）。
+func (d *DepBlocker) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		AppName     string `json:"appName"`
+		Name        string `json:"name"`
+		App         string `json:"app"`
+		DisplayName string `json:"displayName"`
+		Status      string `json:"status"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	d.AppName = firstNonEmpty(raw.AppName, raw.Name, raw.App)
+	d.DisplayName = raw.DisplayName
+	if d.DisplayName == "" {
+		d.DisplayName = d.AppName
+	}
+	d.Status = raw.Status
+	return nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // DependencyBlockedError 表示目标应用被运行中的依赖方占用：
@@ -497,7 +540,69 @@ type wizardInfo struct {
 }
 
 type infoResponse struct {
-	WizardInfo wizardInfo `json:"wizardInfo"`
+	WizardInfo          wizardInfo          `json:"wizardInfo"`
+	PackageVerification packageVerification `json:"packageVerification"`
+}
+
+// packageVerification 是 install/info、update/info 顶层返回的包签名核验结果。
+// fnOS 1.2.1202 起：未签名（unsigned/signature_missing）与自签无效
+// （invalid/signature_invalid）都会 requiresConfirmation=true，调用方必须在
+// install/task、update/task 的 systemParameters.signatureConfirmation 里回传
+// 该包指纹，否则平台以 10900 拒绝（2026-12-07 实测；自更新同此机制）。
+type packageVerification struct {
+	Status               string `json:"status"`
+	Reason               string `json:"reason"`
+	Fingerprint          string `json:"fingerprint"`
+	RequiresConfirmation bool   `json:"requiresConfirmation"`
+}
+
+// signatureConfirmation 返回需要回传的确认值。ok=false 表示平台要求确认
+// 却没给指纹——必须中止，不能盲目提交（fail-closed）。
+// fetchInstallInfo 读取 install/info 或 update/info 的完整返回
+// （向导定义 + 包签名核验）。staged 已暂存时等价于应用中心的手动安装前查询。
+func fetchInstallInfo(ctx context.Context, staged *StagedPackage) (*infoResponse, error) {
+	route := routeInstallInfo
+	body := map[string]any{
+		"appName":     staged.AppName,
+		"version":     staged.Version,
+		"packageType": staged.PackageType,
+		"language":    "zh-CN",
+	}
+	if staged.Installed {
+		route = routeUpdateInfo
+		body = map[string]any{
+			"appName":       staged.AppName,
+			"updateVersion": staged.Version,
+			"packageType":   staged.PackageType,
+			"language":      "zh-CN",
+		}
+	}
+	var info infoResponse
+	if err := daemonCall(ctx, route, body, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// InstallSignature 返回待装包的签名核验摘要（供安装操作在进度里明示风险）。
+// 读取失败返回 err，调用方一律降级为「无提示」，不阻断安装。
+func InstallSignature(ctx context.Context, staged *StagedPackage) (status, reason string, requiresConfirmation bool, err error) {
+	info, err := fetchInstallInfo(ctx, staged)
+	if err != nil {
+		return "", "", false, err
+	}
+	pv := info.PackageVerification
+	return pv.Status, pv.Reason, pv.RequiresConfirmation, nil
+}
+
+func (pv packageVerification) signatureConfirmation() (string, bool) {
+	if !pv.RequiresConfirmation {
+		return "", true
+	}
+	if pv.Fingerprint == "" {
+		return "", false
+	}
+	return pv.Fingerprint, true
 }
 
 // AppWizard 是应用安装向导的摘要视图。
@@ -729,6 +834,97 @@ func unsatisfiedRequired(content json.RawMessage, provided []WizardParam) []stri
 	return missing
 }
 
+// FetchUninstallWizard 读取已装应用的「卸载向导」定义（0.6.612）。
+//
+// 为什么需要它：升级 = 卸载旧版本 + 安装新版本，平台在这条路径上会弹旧包的
+// 卸载向导（保留/删除应用数据）。无人值守的升级没人回答向导，平台最终以
+// 10392 失败并回收任务记录（实测 trim.fileversion 1.0.17→1.0.18、
+// leelaa.reader 1.13.4→1.13.7 连续 6 轮全失败），调用方只能看到「结果未知」。
+func FetchUninstallWizard(ctx context.Context, appName string) (*AppWizard, error) {
+	var out struct {
+		WizardInfo wizardInfo `json:"wizardInfo"`
+	}
+	if err := daemonCall(ctx, routeUninstallInfo, map[string]any{"appName": appName}, &out); err != nil {
+		return nil, err
+	}
+	w := out.WizardInfo
+	return &AppWizard{
+		AppName:   w.AppName,
+		Version:   w.Version,
+		HasWizard: w.HasWizard,
+		Content:   w.WizardContent,
+	}, nil
+}
+
+// uninstallWizardRequiredFields 返回卸载向导里**所有**必填字段（不看 initValue）。
+//
+// 与 unsatisfiedRequired 的差别是刻意的：安装向导可用 initValue 自动填充，
+// 而卸载向导要求用户在界面上明确选择「保留/删除数据」，平台不采信 initValue。
+// 实测（2026-12-07）：两者都带 initValue，无人值守升级仍 6/6 以 10392 失败。
+func uninstallWizardRequiredFields(content json.RawMessage) []string {
+	if len(content) == 0 {
+		return nil
+	}
+	var steps []struct {
+		Items []struct {
+			Type  string `json:"type"`
+			Field string `json:"field"`
+			Rules []struct {
+				Required bool `json:"required"`
+			} `json:"rules"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(content, &steps); err != nil {
+		return nil
+	}
+	var missing []string
+	for _, st := range steps {
+		for _, it := range st.Items {
+			if it.Type == "tips" || it.Field == "" {
+				continue
+			}
+			for _, r := range it.Rules {
+				if r.Required {
+					missing = append(missing, it.Field)
+					break
+				}
+			}
+		}
+	}
+	return missing
+}
+
+// UninstallWizardRequired 探测「升级该应用会不会卡在卸载向导」。
+// 返回必填字段清单（空 = 无需人工，或没有向导）。
+//
+// 探测失败一律返回空（fail-open）：平台版本老、路由不存在或 daemon 抖动时
+// 不能因此拦住升级——保持既有的尝试行为，宁可多试一次也不误判。
+func UninstallWizardRequired(ctx context.Context, appName string) ([]string, error) {
+	w, err := FetchUninstallWizard(ctx, appName)
+	if err != nil {
+		return nil, err
+	}
+	if w == nil || !w.HasWizard {
+		return nil, nil
+	}
+	return uninstallWizardRequiredFields(w.Content), nil
+}
+
+// InstalledVersion 返回已装应用的版本（大小写不敏感匹配：daemon 的 appName
+// 与源 feed 名字可能不一致，0.6.208 同款问题）。ok=false 表示查不到。
+func InstalledVersion(ctx context.Context, appName string) (string, bool) {
+	list, err := ListInstalled(ctx)
+	if err != nil {
+		return "", false
+	}
+	for _, a := range list {
+		if strings.EqualFold(a.AppName, appName) && strings.TrimSpace(a.Version) != "" {
+			return a.Version, true
+		}
+	}
+	return "", false
+}
+
 // ---------------------------------------------------------------------------
 // 任务轮询
 // ---------------------------------------------------------------------------
@@ -910,7 +1106,7 @@ func WaitTask(ctx context.Context, taskID, what string, budget time.Duration, on
 // InstallFpk 安装未安装的应用（volume<=0 时用默认卷探测；params 可空）。
 // volume>0 = 调用方已解析的安装卷（设置「应用安装位置」/DefaultVolume 兜底），
 // 0.6.325：FPK 链路透传用户配置卷，不再硬编码 0 走探测。
-func InstallFpk(ctx context.Context, staged *StagedPackage, volume int, params []WizardParam, onProgress func(float64)) error {
+func InstallFpk(ctx context.Context, staged *StagedPackage, volume int, startAfter bool, params []WizardParam, onProgress func(float64)) error {
 	if staged.Installed {
 		return fmt.Errorf("%s 已安装，请使用升级功能", staged.AppName)
 	}
@@ -924,19 +1120,36 @@ func InstallFpk(ctx context.Context, staged *StagedPackage, volume int, params [
 	if params == nil {
 		params = []WizardParam{}
 	}
+	sysParams := map[string]any{
+		"agreedToProtocol": true,
+		"installVolumeID":  volume,
+		"dataVolumeId":     volume,
+		// 0.6.613：新装是否立即启动由设置「安装后自动启动」决定（此前硬编码
+		// false，与官方 cloud 通道的 true 不一致，用户装完社区应用还得手动启动）。
+		"immediateStart": startAfter,
+	}
+	// 0.6.613：新装同样做签名确认。fnOS 1.2.1202 起 install/task 也校验包签名
+	// （未签名/自签无效且缺 signatureConfirmation 时以 10900 拒绝）；此前只有
+	// 升级通道回传，安装通道是治理盲区。install/info 取不到时保持旧行为（不阻断）。
+	if info, ierr := fetchInstallInfo(ctx, staged); ierr == nil {
+		conf, ok := info.PackageVerification.signatureConfirmation()
+		if !ok {
+			return fmt.Errorf("%s 的安装包签名需要人工确认，但应用中心未返回可确认的包指纹；请在飞牛应用中心「手动安装」上传本 FPK 完成安装", staged.AppName)
+		}
+		if conf != "" {
+			sysParams["signatureConfirmation"] = conf
+		}
+	} else {
+		log.Printf("[install] %s 读取安装信息失败（跳过签名确认，不阻断）: %v", staged.AppName, ierr)
+	}
 	var task struct {
 		TaskID string `json:"taskId"`
 	}
 	if err := daemonCallRetryBusy(ctx, routeInstallTask, map[string]any{
-		"appName":     staged.AppName,
-		"version":     staged.Version,
-		"packageType": staged.PackageType,
-		"systemParameters": map[string]any{
-			"agreedToProtocol": true,
-			"installVolumeID":  volume,
-			"dataVolumeId":     volume,
-			"immediateStart":   false,
-		},
+		"appName":          staged.AppName,
+		"version":          staged.Version,
+		"packageType":      staged.PackageType,
+		"systemParameters": sysParams,
 		"customParameters": params,
 		"language":         "zh-CN",
 	}, &task); err != nil {
@@ -970,19 +1183,27 @@ func UpgradeFpk(ctx context.Context, staged *StagedPackage, params []WizardParam
 	if params == nil {
 		params = []WizardParam{}
 	}
+	sysParams := map[string]any{
+		"agreedToProtocol": true,
+		"installVolumeID":  volume,
+		"dataVolumeId":     volume,
+		"immediateStart":   false,
+	}
+	conf, ok := info.PackageVerification.signatureConfirmation()
+	if !ok {
+		return fmt.Errorf("%s 的安装包签名需要人工确认，但应用中心未返回可确认的包指纹；请在飞牛应用中心「手动安装」上传本次 FPK 完成升级（切勿先卸载原应用）", staged.AppName)
+	}
+	if conf != "" {
+		sysParams["signatureConfirmation"] = conf
+	}
 	var task struct {
 		TaskID string `json:"taskId"`
 	}
 	if err := daemonCallRetryBusy(ctx, routeUpdateTask, map[string]any{
-		"appName":       staged.AppName,
-		"updateVersion": staged.Version,
-		"packageType":   staged.PackageType,
-		"systemParameters": map[string]any{
-			"agreedToProtocol": true,
-			"installVolumeID":  volume,
-			"dataVolumeId":     volume,
-			"immediateStart":   false,
-		},
+		"appName":          staged.AppName,
+		"updateVersion":    staged.Version,
+		"packageType":      staged.PackageType,
+		"systemParameters": sysParams,
 		"customParameters": params,
 		"language":         "zh-CN",
 	}, &task); err != nil {
@@ -1107,16 +1328,24 @@ func UpgradeCloud(ctx context.Context, appName, sourceID, upgradeVersion string,
 	var task struct {
 		TaskID string `json:"taskId"`
 	}
+	sysParams := map[string]any{
+		"agreedToProtocol": true,
+		"installVolumeID":  volume,
+		"dataVolumeId":     volume,
+		"immediateStart":   true,
+	}
+	conf, ok := info.PackageVerification.signatureConfirmation()
+	if !ok {
+		return fmt.Errorf("%s 的安装包签名需要人工确认，但应用中心未返回可确认的包指纹；请在飞牛应用中心完成更新", appName)
+	}
+	if conf != "" {
+		sysParams["signatureConfirmation"] = conf
+	}
 	if err := daemonCallRetryBusy(ctx, routeUpdateTask, map[string]any{
-		"appName":       appName,
-		"updateVersion": upgradeVersion,
-		"packageType":   "cloud",
-		"systemParameters": map[string]any{
-			"agreedToProtocol": true,
-			"installVolumeID":  volume,
-			"dataVolumeId":     volume,
-			"immediateStart":   true,
-		},
+		"appName":          appName,
+		"updateVersion":    upgradeVersion,
+		"packageType":      "cloud",
+		"systemParameters": sysParams,
 		"customParameters": customParams,
 		"language":         "zh-CN",
 	}, &task); err != nil {
@@ -1197,7 +1426,7 @@ func DownloadCloud(ctx context.Context, appName, sourceID, version string, volum
 //  2. install/task (packageType=cloud, immediateStart=true) → 轮询 common/status
 //
 // volume 为目标存储卷（调用方已解析默认卷/用户选择）。onProgress 报告 0~100。
-func InstallCloud(ctx context.Context, appName, sourceID, version string, volume int, customParams []WizardParam, onProgress func(float64)) error {
+func InstallCloud(ctx context.Context, appName, sourceID, version string, volume int, startAfter bool, customParams []WizardParam, onProgress func(float64)) error {
 	if sourceID == "" {
 		return fmt.Errorf("%s 缺少应用中心 sourceID，无法走官方通道", appName)
 	}
@@ -1278,8 +1507,9 @@ func InstallCloud(ctx context.Context, appName, sourceID, version string, volume
 			"agreedToProtocol": true,
 			"installVolumeID":  volume,
 			"dataVolumeId":     volume,
-			"immediateStart":   true,
-			"apiScope":         map[string]any{},
+			// 0.6.613：是否安装后立即启动由设置决定（此前硬编码 true）。
+			"immediateStart": startAfter,
+			"apiScope":       map[string]any{},
 		},
 		"customParameters": customParams,
 		"language":         "zh-CN",

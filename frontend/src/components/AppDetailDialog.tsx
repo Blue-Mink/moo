@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { canCancelOp } from '@/lib/appOpState';
 import { createPortal } from 'react-dom';
 import { categoryLabel } from '@/lib/categories';
 import { installTypeRow } from '@/lib/appMeta';
 import type { AppInfo, AppOperation, PanelDetailResponse, SSEHandle } from '../api/client';
-import { apiFetch, availableVersionLabel, installedVersionLabel, hasActiveUpdate, assetUrl, appWebUrl, fetchPanelDetail, fetchPanelDetailCached, fetchInstalledDetail, fetchAppDetail, downloadFpk, fetchTasks, pauseDownload, resumeDownload, sourceLabel, effectiveMaintainer, descriptionPlainText, rewriteReadmeImgSrc, fetchFpkDownloads, installFpkDownload, fetchFpkDownloadWizard, addSource, toggleSource, type AppWizard, type WizardParam } from '../api/client';
+import { apiFetch, availableVersionLabel, installedVersionLabel, hasActiveUpdate, assetUrl, appWebUrl, fetchPanelDetail, fetchPanelDetailCached, fetchInstalledDetail, fetchAppDetail, downloadFpk, fetchTasks, pauseDownload, resumeDownload, appRoleBadges, appRoleLabel, effectiveMaintainer, descriptionPlainText, rewriteReadmeImgSrc, fetchFpkDownloads, installFpkDownload, fetchFpkDownloadWizard, addSource, toggleSource, type AppWizard, type WizardParam } from '../api/client';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { isNoticeLayerInteract } from '@/lib/noticeOutside';
+import { clampPan, shouldDismissZoomedPan, zoomClampScale, zoomPanBounds } from '@/lib/lightboxZoom';
 import { useIsDesktop, useMobileDesktopSim } from '@/lib/hooks';
 import {
   Dialog,
@@ -17,7 +19,6 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import AppIcon from "./AppIcon";
@@ -26,8 +27,10 @@ import WizardDialog from "./WizardDialog";
 import { auroraFor } from "./ViewModeGrids";
 // D3（0.6.579）：同名候选表 + 「原项目源」提示（只提示不合并）
 import SameNamePanel from "./SameNamePanel";
+import { ContentExpandSheet, ExpandButton } from "./ContentExpandSheet";
 // P1-4 已下架：详情红条 + 强制忽略 aurora 底板 + 主操作位语义
 import DelistBanner from './DelistBanner';
+import SharePosterDialog from './SharePosterDialog';
 import { delistAuroraClass, delistPrimary } from '@/lib/delist';
 import {
   Package,
@@ -44,7 +47,6 @@ import {
   Bell,
   Loader2,
   Play,
-  Pause,
   Square,
   Trash2,
   User,
@@ -57,6 +59,7 @@ import {
   Check,
   Star,
   ShieldCheck,
+  Share2,
   Cpu,
   GitFork,
   // 0.6.326g：溯源第二行三钮恒显后的图标（与上方源/开发者/发布者胶囊同款 12px）
@@ -175,9 +178,12 @@ export const zoomableImagesIn = (container: HTMLElement): HTMLImageElement[] =>
    给（对话框移动 24rem/桌面 28rem；详情卡片更矮以适配卡高）。
    ReadmeRender：README 正文渲染（HTML/Markdown 双分支 + 图片代理 + 表格
    横滚容器），对话框与卡片共用 → 两处布局逐字节一致。 */
-export const SmallBox: React.FC<{ children: React.ReactNode; maxH?: string; plain?: boolean }> = ({ children, maxH = "max-h-[24rem] sm:max-h-[28rem]", plain = false }) => (
+export const SmallBox: React.FC<{ children: React.ReactNode; maxH?: string; plain?: boolean; overscroll?: boolean }> = ({ children, maxH = "max-h-[24rem] sm:max-h-[28rem]", plain = false, overscroll = true }) => (
   <div className={cn(
-    "overflow-y-auto overscroll-contain no-scrollbar px-4 py-3",
+    "overflow-y-auto no-scrollbar px-4 py-3",
+    // 0.6.601：展开层里必须关掉 overscroll-contain——内层不可滚动时它会吞掉手势，
+    // 导致外层的整层滚动条拖不动（用户实报）。详情页小框仍保留默认 true。
+    overscroll && "overscroll-contain",
     // 0.6.537（用户令）：关于页更新日志不要「镶嵌式内框」——plain 模式去掉圆角/描边/外边距，
     // 由父卡片 overflow-hidden 收边、正文整卡铺满。
     // 0.6.552（用户令）：正文底色与卡片不一致（内层偏暗，深浅色下都看得出分层）→
@@ -193,13 +199,15 @@ export const SmallBox: React.FC<{ children: React.ReactNode; maxH?: string; plai
 
 export const ReadmeRender: React.FC<{
   readme: string; appKey: string; maxH?: string;
+  /** 0.6.601：是否允许滚动链外泄拦截（展开层传 false，见 SmallBox） */
+  overscroll?: boolean;
   /** 0.6.508：图片点开看大图（详情页传入；更新日志等不传则行为不变） */
   onImageClick?: React.MouseEventHandler<HTMLElement>;
   onImageHover?: React.MouseEventHandler<HTMLElement>;
   /** 0.6.537：无内框铺满模式（关于页更新日志用） */
   plain?: boolean;
-}> = ({ readme, appKey, maxH, onImageClick, onImageHover, plain = false }) => (
-  <SmallBox maxH={maxH} plain={plain}>
+}> = ({ readme, appKey, maxH, onImageClick, onImageHover, plain = false, overscroll }) => (
+  <SmallBox maxH={maxH} plain={plain} overscroll={overscroll}>
     <div onErrorCapture={handleReadmeImgError} onClick={onImageClick} onMouseOver={onImageHover} className="markdown-body text-sm leading-relaxed text-foreground/90 prose prose-sm dark:prose-invert max-w-none
       [&_img]:max-w-full [&_img]:rounded-lg [&_h1]:text-lg [&_h2]:text-base [&_h3]:text-sm [&_h1]:mt-4 [&_h1]:mb-2 [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h3]:mt-2 [&_h3]:mb-1
       [&_pre]:bg-muted [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:overflow-x-auto [&_code]:text-xs
@@ -250,6 +258,8 @@ interface AppDetailDialogProps {
   /** 0.6.326f：溯源行「禁用fork源 / 恢复fork源」成功后通知宿主刷新目录。 */
   onSourceToggled?: () => void;
   onUninstall?: (app: AppInfo) => void;
+  /** 0.6.587：取消正在进行的下载/安装（后端真取消）。 */
+  onCancelOp?: (app: AppInfo) => void;
   operation?: AppOperation;
   /** 点击源名 → 只看该源的应用 */
   onSourceFilter?: (source: string) => void;
@@ -344,7 +354,7 @@ export const formatDownloads = (n?: number): string => {
 // DOMPurify 默认策略即剥离 script/style/iframe/object/embed/on* 与
 // javascript: 数据 URL，只保留展示型标签。
 
-const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, onOpenChange, onInstall, onUpdate, onIgnoreUpdate, onUnignoreUpdate, onToggleHide, onSourceToggled, onUninstall, onLocalInstallDone, operation, onSourceFilter, onAuthorFilter, onDistributorFilter, activeTerms, onOpenApp, onControl, controlling, isFavorite, onToggleFavorite, aurora, onOpenKey }) => {
+const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, onOpenChange, onInstall, onUpdate, onIgnoreUpdate, onUnignoreUpdate, onToggleHide, onSourceToggled, onUninstall, onCancelOp, onLocalInstallDone, operation, onSourceFilter, onAuthorFilter, onDistributorFilter, activeTerms, onOpenApp, onControl, controlling, isFavorite, onToggleFavorite, aurora, onOpenKey }) => {
   // 0.6.301：打开时刻记录 —— 配合 DialogContent 的 400ms 外点免疫窗
   //（触屏双击卡片：第一下开详情，第二下落在遮罩上会秒关 = 用户观感仍「没反应」）
   const openedAtRef = useRef(0);
@@ -365,6 +375,8 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
   // 列表重拉而更新，点「禁用」后药丸必须立刻变「已禁用」（否则再点一次只是
   // 重复禁用、无法恢复）。打开/换应用时复位为落库值（effect 内 reset）。
   const [hiddenOverride, setHiddenOverride] = useState<boolean | null>(null);
+  // 0.6.618：分享海报弹窗（详情页标题区「分享」按钮触发）
+  const [shareOpen, setShareOpen] = useState(false);
   // 0.6.326d（H3/H9）：溯源行「添加为源」的本地态。idle=可点 / busy=请求中 /
   // done=已添加（不可重复点）。对话框内不重拉目录——上游 source/version 由
   // 后端下一次目录刷新补上，但**不允许重复提交**（加源会立刻抓取+解析索引）。
@@ -552,6 +564,14 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
   // （上游 README 已删/地址失效，如 boombird）→ 整块隐藏，不留空框。
   const [readmeMissing, setReadmeMissing] = useState(false);
   const isOfficial = app?.source === 'fnos-official';
+  // 0.6.599（用户令）：README / 更新日志从框内左上角按钮「从底部展开」。
+  const [expandSection, setExpandSection] = useState<null | 'readme' | 'changelog'>(null);
+  // 0.6.601：展开层必须挂进本对话框 DOM 内（Radix 滚动锁只放行对话框子树），
+  // 否则挂 body 的浮层收不到 wheel/touchmove，滑动条拖不动。
+  const detailContentRef = useRef<HTMLDivElement>(null);
+  // 关详情 / 换应用时收起展开层，避免下次打开残留上一次的内容
+  useEffect(() => { if (!open) setExpandSection(null); }, [open]);
+  useEffect(() => { setExpandSection(null); }, [app?.key]);
   const [lightbox, setLightbox] = useState<number | null>(null);
   // 0.6.508：灯箱图源与预览位解耦——预览图 / 简介图 / README 图共用同一灯箱。
   // 打开时把「同一区块内所有可放大图」按 DOM 顺序装进来，lightbox 是点击项索引。
@@ -571,23 +591,8 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
   // 状态/SSE 必须按 appname 重归属，否则 A 的下载进度会串到 B 的按钮上
   // （表现：没下载的应用，按钮却显示「暂停/下载中」）。
   const dlOwnerRef = useRef<string>('');
-  // 0.6.319g（用户定稿）：底部悬浮动作区实测高度——内容滚动框据此设
-  // paddingBottom，滚到底时最后一行文字正好停在胶囊上方、不被遮挡；
-  // ResizeObserver 跟踪（忽略更新药丸/主操作行出现、下载条显隐都会变高）
-  const [dlAreaH, setDlAreaH] = useState(0);
-  const dlAreaRoRef = useRef<ResizeObserver | null>(null);
-  // callback ref（稳定身份）：Radix portal 内容挂载晚于本组件 effect，
-  // 用 ref 回调在节点真正挂上时建观察器，避免漏测（首帧 height=0）
-  const onDlAreaRef = useCallback((el: HTMLDivElement | null) => {
-    dlAreaRoRef.current?.disconnect();
-    dlAreaRoRef.current = null;
-    if (!el) { setDlAreaH(0); return; }
-    const measure = () => setDlAreaH(el.offsetHeight);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    dlAreaRoRef.current = ro;
-  }, []);
+  // 0.6.592（用户令）：底部悬浮动作区整体下线（含高度测量/滚动补偿）——
+  // 详情页不再有底部按钮条，滚动框自然到底。
   const dlSSERef = useRef<SSEHandle | null>(null);
   const handleDownloadFpk = () => {
     if (dlBusy || dlPaused || !app) return;
@@ -598,7 +603,7 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
     setDlPct(null);
     setDlBytes(0);
     let doneMsg = '';
-    const h = downloadFpk(owner, (ev) => {
+    const h = downloadFpk(app.key || owner, (ev) => {
       if (dlOwnerRef.current !== owner) return; // 已切到别的应用：不再更新状态
       if (ev.step === 'done' && ev.message) doneMsg = ev.message;
       if (ev.step === 'downloading' && typeof ev.downloaded === 'number') {
@@ -805,16 +810,18 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
   //  · 桌面端滚轮也可缩放（调试与桌面体验）。
   // 实现要点：用 pointer events 同时跟踪多个触点（pointerId → 坐标），
   // 两指时算距离比值得到倍数；锚点数学保证「手指下那一点不动」。
-  const ZOOM_MAX = 5;
   const [zoom, setZoom] = useState<{ s: number; x: number; y: number }>({ s: 1, x: 0, y: 0 });
   const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ dist: number; cx: number; cy: number; s0: number; x0: number; y0: number; rectCx: number; rectCy: number; rectW: number; rectH: number } | null>(null);
   const zoomPanRef = useRef<{ x: number; y: number; tx: number; ty: number; rectW: number; rectH: number } | null>(null);
-  const zoomClamp = (s: number) => Math.min(ZOOM_MAX, Math.max(1, s));
-  const zoomPanClamp = (x: number, y: number, s: number, w: number, h: number) => {
-    const mx = Math.max(0, ((s - 1) * w) / 2);
-    const my = Math.max(0, ((s - 1) * h) / 2);
-    return { x: Math.min(mx, Math.max(-mx, x)), y: Math.min(my, Math.max(-my, y)) };
+  // 0.6.596：缩放态的平移边界 / 越界量 / 退出判定抽到 lib/lightboxZoom（纯函数可单测）。
+  // 边界按**图片实际布局尺寸**算（transform 不影响 offsetWidth/offsetHeight）：
+  // 横图放大后若仍比容器矮，纵向就没有平移余量 → 纵向拖拽直接按「上下滑动退出」处理。
+  const lightboxImgRef = useRef<HTMLImageElement | null>(null);
+  const zoomOverRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const zoomBounds = (s: number, w: number, h: number) => {
+    const img = lightboxImgRef.current;
+    return zoomPanBounds(s, w, h, img?.offsetWidth || w, img?.offsetHeight || h);
   };
   // 切图 / 关闭灯箱时缩放归位（否则下一张会带着上一张的倍数与位移）
   useEffect(() => {
@@ -822,6 +829,7 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
     pointers.current.clear();
     pinchRef.current = null;
     zoomPanRef.current = null;
+    zoomOverRef.current = { x: 0, y: 0 };
   }, [lightbox]);
 
   /* 0.6.508：打开灯箱（预览图 / 简介图 / README 图统一入口）。
@@ -1000,29 +1008,46 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
     setReadme(null);
     setReadmeError('');
     setReadmeMissing(false);
-    apiFetch(assetUrl(app.key || app.appname, 'readme'))
-      .then(async (r) => {
-        if (!r.ok) {
-          let msg = `README 加载失败（HTTP ${r.status}）`;
-          try {
-            const j = await r.json();
-            if (j && j.error) msg = j.error;
-          } catch {}
-          const err: any = new Error(msg);
-          err.status = r.status;
-          throw err;
-        }
-        return r.text();
-      })
-      .then((text) => { if (!cancelled) setReadme(text); })
-      .catch((e) => {
-        if (cancelled) return;
-        if (e?.status === 404) {
-          setReadmeMissing(true);
-          return;
-        }
-        setReadmeError(e?.message || 'README 加载失败（源服务器不可达）');
-      });
+    // 0.6.580：后端 README 走「软过期 + 非阻塞后台重验」——命中旧内容时响应带
+    // X-Readme-Stale: 1，这里在 2.5s 后自动补刷一次即可拿到新内容。
+    // 用户感知：详情页照旧秒开，README 区会在后台重验完成后自己变成最新版，
+    // 不需要手动刷新或清缓存。只补刷一次（isRetry），避免上游慢时反复打。
+    const load = (isRetry: boolean): Promise<void> => {
+      return apiFetch(assetUrl(app.key || app.appname, 'readme'))
+        .then(async (r) => {
+          if (!r.ok) {
+            let msg = `README 加载失败（HTTP ${r.status}）`;
+            try {
+              const j = await r.json();
+              if (j && j.error) msg = j.error;
+            } catch {}
+            const err: any = new Error(msg);
+            err.status = r.status;
+            throw err;
+          }
+          const stale = r.headers.get('x-readme-stale') === '1';
+          const text = await r.text();
+          return { text, stale };
+        })
+        .then(({ text, stale }) => {
+          if (cancelled) return;
+          setReadme(text);
+          if (stale && !isRetry) {
+            window.setTimeout(() => {
+              if (!cancelled) load(true).catch(() => { /* 补刷失败保留旧内容 */ });
+            }, 2500);
+          }
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          if (e?.status === 404) {
+            setReadmeMissing(true);
+            return;
+          }
+          setReadmeError(e?.message || 'README 加载失败（源服务器不可达）');
+        });
+    };
+    load(false);
     return () => { cancelled = true; };
   }, [app?.key, open, app?.has_readme]);
 
@@ -1076,12 +1101,8 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
      需要实时盯的瞬时进度（下载中 / 暂停 / 安装已下载包）仍留在底部细条，
      它此刻不是「选项」而是状态，进菜单反而看不见。 */
   const dlTransient = dlBusy || dlPaused || localInstalling;
-  // 底部「下载 fpk」条的显示范围：手机端照旧（始终）；
-  // 网页端只在瞬时态（下载中/暂停/安装已下载包）显示——那是实时进度，
-  // 静止态（下载 fpk / 已下载）已进 ⋯ 菜单，底部不再常驻遮挡内容。
-  /* 0.6.366（用户令）：手机端底部也只在「瞬时进度」时出现（下载中/暂停/安装已下载包），
-     静止态的「下载 fpk」已进 ⋯ 菜单——与网页端 0.6.359 同一口径。 */
-  const dlBarVisible = downloadFpkVisible && dlTransient;
+  /* 0.6.592（用户令）：底部「瞬时进度条」下线——下载/暂存/安装状态统一进头部状态组，
+     详情页底部不再有任何进度条或悬浮胶囊。 */
   type MoreItem = {
     key: string;
     icon: React.ReactNode;
@@ -1146,6 +1167,13 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
       },
     });
   }
+  // 0.6.630（用户令）：分享不再单独占头部一个圆圈按钮，收进「⋯ 更多」里
+  moreItems.push({
+    key: 'share',
+    icon: <Share2 className="h-3.5 w-3.5" />,
+    label: '分享',
+    onClick: () => setShareOpen(true),
+  });
   const moreDangerItems: MoreItem[] = [];
   if (isInstalled && onUninstall) {
     moreDangerItems.push({
@@ -1219,6 +1247,7 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
       {/* 移动端 = 整页展示（左上角返回按钮退回应用列表，App Store 同构）；
           桌面端保持居中对话框 */}
       <DialogContent
+        ref={detailContentRef}
         onEscapeKeyDown={(e) => {
           // 0.6.508：大图灯箱开着时，Esc 只关灯箱——否则 Radix 会把整个详情页一起关掉
           if (lightbox != null) { e.preventDefault(); setLightbox(null); }
@@ -1326,14 +1355,44 @@ mdsSim && "mds-sim")}>
                 两者作为一组绝对居中于图标行（wrapper 由 block 改 flex 才排得下）；
                 手机端 wrapper 仍是 contents，⋯ 不渲染（isDesktop 门控），布局零变化。 */}
             <div className="contents sm:flex sm:items-center sm:gap-3.5">
-              {operation ? (
-              /* 0.6.321r6 方案2：「处理中」升级进度胶囊——消息+百分比在对话框内可见
-                 （移动端详情页全屏，列表行的进度条在对话框后面看不到） */
-              <div className={cn(headerPillCls, "min-w-[84px] max-w-[240px] bg-muted/50 text-muted-foreground border border-border/50 cursor-default")}
-                title={operation.message}>
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                <span className="truncate">{operation.message || '处理中'}</span>
-                <span className="shrink-0 tabular-nums">{Math.round(operation.progress)}%</span>
+              {(operation || localInstalling || dlBusy || dlPaused) ? (
+              /* 0.6.590（用户令）：去掉头部「处理中 xx%」大胶囊——它 min-w 84/max 240、
+                 高 36px，长消息时把应用名和徽章挤开、移动端还会盖住相邻元素。
+                 0.6.591：取消收进同一组。
+                 0.6.592（用户令）：详情页底部那条「瞬时进度条/悬浮胶囊」也撤掉——下载、
+                 暂存、安装三种状态全部收到头部这一组里（转圈 + 百分比或阶段文字 + 暂停/继续/取消），
+                 页面底部不再出现任何进度条。 */
+              <div className="flex items-center gap-1.5 shrink-0 text-muted-foreground"
+                title={operation?.message || localInstallMsg || (dlPaused ? '已暂停（可继续）' : '')}>
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                {operation ? (
+                  <span className="text-[12px] leading-none tabular-nums">{Math.round(operation.progress)}%</span>
+                ) : localInstalling ? (
+                  <span className="text-[12px] leading-none truncate max-w-[9rem]">{localInstallMsg || '安装中'}</span>
+                ) : dlPct != null ? (
+                  <span className="text-[12px] leading-none tabular-nums">{dlPct}%</span>
+                ) : (
+                  /* 镜像无 Content-Length：显示已下载大小（不确定进度） */
+                  <span className="text-[12px] leading-none tabular-nums">{dlBytes > 0 ? formatBytes(dlBytes) : ''}</span>
+                )}
+                {operation && canCancelOp(operation) && onCancelOp && (
+                  <button
+                    onClick={() => onCancelOp(app)}
+                    className="ml-0.5 shrink-0 h-6 px-2 rounded-full border border-border/60 text-[11px] leading-none text-muted-foreground hover:text-destructive hover:border-destructive/50 transition-colors"
+                    data-testid="detail-cancel-download"
+                  >
+                    取消
+                  </button>
+                )}
+                {!operation && (dlBusy || dlPaused) && (
+                  <button
+                    onClick={() => (dlPaused ? handleDlResume() : handleDlPause())}
+                    className="ml-0.5 shrink-0 h-6 px-2 rounded-full border border-border/60 text-[11px] leading-none text-muted-foreground hover:text-primary hover:border-primary/50 transition-colors"
+                    data-testid="detail-dl-toggle"
+                  >
+                    {dlPaused ? '继续' : '暂停'}
+                  </button>
+                )}
               </div>
             ) : primaryKind === 'blocked' ? (
               /* P1-4：未装的已下架应用 —— 主操作位显示**不可点**的「已停止分发」，
@@ -1349,7 +1408,9 @@ mdsSim && "mds-sim")}>
             ) : !isInstalled ? (
               // 0.6.319F（用户定稿）：安装/打开/下载 FPK 三胶囊去箭头图标，只留文字（网页端同款）
               /* 0.6.364（用户定稿）：安装/打开胶囊去蓝底 → 中性胶囊（与底部主操作行同语言） */
-              <Button onClick={() => { onOpenChange(false); onInstall(app); }} className={cn(headerPillCls, "px-5 bg-muted/60 text-foreground border border-border/50 hover:bg-muted shadow-none")}>
+              // 0.6.594（用户实报）：点安装不再关闭详情页——此前关掉后回到列表，
+              // 又因列表重洗导致「退出后顺序全乱」；安装进度直接显示在本页头部。
+              <Button onClick={() => onInstall(app)} className={cn(headerPillCls, "px-5 bg-muted/60 text-foreground border border-border/50 hover:bg-muted shadow-none")}>
                 安装
               </Button>
             ) : isInstalled && app.status === 'running' && onOpenApp && openUrl ? (
@@ -1410,65 +1471,49 @@ mdsSim && "mds-sim")}>
             {/* 源/作者/更新状态徽章：左缘与应用名对齐（图标 48 + gap 12 = 60px） */}
             <div className="flex-1 min-w-0 flex flex-wrap items-center gap-2 ml-3">
             {(() => {
-              const src = sourceLabel(app);
-              const author = effectiveMaintainer(app);
-              // 徽章词条已在搜索框（多选叠加）→ 命中徽章渲染选中态（实心 + ✓）
-              const aSrc = !!activeTerms && !!src && activeTerms.includes(src);
-              const aAuth = !!activeTerms && !!author && activeTerms.includes(author);
+              const groups = appRoleBadges(app);
+              const onPick = onSourceFilter || onAuthorFilter || onDistributorFilter;
+              const panelAuthor = !effectiveMaintainer(app) && hasPanelInfo
+                ? (panelInfo?.app.appDetail?.maintainer || '').trim() : '';
               // 0.6.308：选中态=移动端行徽章同款实心蓝（网页端对齐）
               // 0.6.319b：选中=分类胶囊同款蓝（原实心蓝过深）
               const pillCls = (active: boolean) => cn(META_PILL, active && "bg-primary/15 text-primary border-primary/40");
+              const pick = (name: string) => { onOpenChange(false); onPick?.(name); };
               return (<>
-                {src && onSourceFilter && (
-                  <button
-                    onClick={() => { onOpenChange(false); onSourceFilter(src); }}
-                    className={pillCls(aSrc)}
-                    title={aSrc ? `正在筛选「${src}」源 · 点击清除` : `只看「${src}」源的应用`}
-                  >
-                    <Globe className="h-3 w-3 mt-px shrink-0" />
-                    <span className="min-w-0 break-words">{src}</span>
-                    {aSrc && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                  </button>
-                )}
-                {author && onAuthorFilter && (
-                  <button
-                    onClick={() => { onOpenChange(false); onAuthorFilter(author); }}
-                    className={pillCls(aAuth)}
-                    title={aAuth ? `正在筛选「${author}」· 点击清除` : `只看「${author}」开发的应用`}
-                  >
-                    <User className="h-3 w-3 mt-px shrink-0" />
-                    <span className="min-w-0 break-words">{author}</span>
-                    {aAuth && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                  </button>
-                )}
-                {/* 官方/无源已装应用的开发者同步自面板详情（后台批量回填前，惰性详情兜底） */}
-                {!author && hasPanelInfo && panelInfo?.app.appDetail?.maintainer && (
-                  // 0.6.319d（用户定稿）：与其余徽章同款中性浅灰（12px regular，不抢眼）
+                {/* 0.6.606：源/开发者/发布者同名合并为一枚；图标前置、名称只出现一次 */}
+                {groups.map(g => {
+                  const active = !!activeTerms && activeTerms.includes(g.name);
+                  const distUrl = g.roles.includes('distributor') ? (app.distributor_url || '') : '';
+                  const body = (<>
+                    {g.roles.includes('source') && <Globe className="h-3 w-3 mt-px shrink-0" />}
+                    {g.roles.includes('author') && <User className="h-3 w-3 mt-px shrink-0" />}
+                    {g.roles.includes('distributor') && <Package className="h-3 w-3 mt-px shrink-0" />}
+                    <span className="min-w-0 break-words">{g.name}</span>
+                    {active && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
+                    {distUrl && (
+                      <a href={distUrl} target="_blank" rel="noreferrer" className="inline-flex mt-px hover:text-primary" onClick={(e) => e.stopPropagation()}>
+                        <ExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    )}
+                  </>);
+                  return onPick ? (
+                    <button key={g.name} onClick={() => pick(g.name)} className={pillCls(active)}
+                      title={active ? `正在筛选「${g.name}」· 点击清除` : `只看「${g.name}」（${appRoleLabel(g.roles)}）的应用`}>
+                      {body}
+                    </button>
+                  ) : (
+                    <span key={g.name} className={META_PILL} title={appRoleLabel(g.roles)}>{body}</span>
+                  );
+                })}
+                {/* 官方/无源已装应用的开发者同步自面板详情（后台批量回填前，惰性详情兜底）
+                    0.6.606：与已渲染角色同名时不再重复出一枚 */}
+                {panelAuthor && !groups.some(g => g.name.trim().toLowerCase() === panelAuthor.toLowerCase()) && (
                   <span className="inline-flex items-start gap-1 rounded-full bg-muted/50 border border-border/40 px-2 py-[3px] max-w-full text-xs leading-[17px] font-normal text-muted-foreground">
                     <User className="h-3 w-3 mt-px shrink-0" />
-                    <span className="min-w-0 break-words">{panelInfo.app.appDetail.maintainer}</span>
+                    <span className="min-w-0 break-words">{panelAuthor}</span>
                   </span>
                 )}
               </>);
-            })()}
-            {app.distributor && app.distributor !== effectiveMaintainer(app) && (() => {
-              const aDist = !!activeTerms && activeTerms.includes(app.distributor);
-              return (
-              <button
-                onClick={() => { if (onDistributorFilter) { onOpenChange(false); onDistributorFilter(app.distributor!); } }}
-                className={cn(META_PILL, aDist && "bg-primary/15 text-primary border-primary/40")}
-                title={onDistributorFilter ? (aDist ? `正在筛选「${app.distributor}」· 点击清除` : `只看「${app.distributor}」发布的应用`) : `${app.distributor}`}
-              >
-                <Package className="h-3 w-3 mt-px shrink-0" />
-                <span className="min-w-0 break-words">{app.distributor}</span>
-                {aDist && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                {app.distributor_url && (
-                  <a href={app.distributor_url} target="_blank" rel="noreferrer" className="inline-flex mt-px hover:text-primary" onClick={(e) => e.stopPropagation()}>
-                    <ExternalLink className="h-2.5 w-2.5" />
-                  </a>
-                )}
-              </button>
-              );
             })()}
               {/* 0.6.235：应用分类标签（源提供 labels/categories/tags 时映射成分类；
                   没有分类的旧源不显示，保持原观感） */}
@@ -1500,19 +1545,13 @@ mdsSim && "mds-sim")}>
             与视图无关：标准 / 极简 / 极光进入都是同一套白玻璃 + 红条（aBg 已被强制置空）。 */}
         <DelistBanner app={app} className="mx-3 mt-2 shrink-0 sm:mx-5" />
         {/* 内容区：独立滚动区（描述 / 预览 / 信息 / 更新说明 / README / 操作）。
-            0.6.319g：滚动框延伸到对话框最底（底部动作区不再占 flex 段），
-            paddingBottom=动作区实测高度——文字可滚到胶囊下方穿过（胶囊浅蓝
-            玻璃半透可见），静止时最后内容正好停在胶囊上方、不被遮。 */}
-        {/* 0.6.321r6 方案2：进行中操作的细进度条（冻结头部与内容区之间，全宽）。
-            下载阶段=「正在下载 xxx 12.3MB/45.6MB」的实时进度，安装阶段无缝续接。 */}
-        {operation && (
-          <div className="flex-none px-3 pb-2">
-            <Progress value={operation.progress} className="h-1" />
-          </div>
-        )}
+            0.6.592（用户令）：底部动作区已整体移除，滚动框直接到底，不再需要
+            paddingBottom 补偿；最后一行内容自然贴底。 */}
+        {/* 0.6.591（用户令）：详情页彻底去掉进度条（0.6.322 方案2 的「冻结区细条」）。
+            用户口径：详情页不该再有进度条/进度胶囊；状态只看头部小转圈 + 百分比，
+            可取消阶段在头部同一组里给「取消」。此处不再渲染任何进度条。 */}
         <div ref={backScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 sm:px-5"
-          style={dlAreaH > 0 ? { paddingBottom: dlAreaH } : undefined}>
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 sm:px-5">
         {!bodyReady ? (
           /* 同步加载骨架：详情完整字段 + 面板详情并行拉取，齐了再一次性渲染
              内容区（描述 3 行 / 预览 1 幅 / 信息 3 行，布局与正式内容大体对应，
@@ -2024,7 +2063,10 @@ mdsSim && "mds-sim")}>
               /* 阅读友好框：上限约 17~20 行（移动端 24rem / 桌面 28rem），
                  圆角+细边框勾出阅读区，四周留白 px-4 py-3；
                  0.6.552（用户令）：框内不再用浅底分层，直接透出卡片底色。 */
-              <div className="my-2 max-h-[24rem] sm:max-h-[28rem] overflow-y-auto overscroll-contain no-scrollbar rounded-xl border border-border/50 px-4 py-3">
+              <div className="relative">
+              {/* 0.6.599（用户令）：框左上角展开按钮 → 从底部升起全屏阅读 */}
+              <ExpandButton label="展开 README" onClick={() => setExpandSection('readme')} />
+              <div className="my-2 max-h-[24rem] sm:max-h-[28rem] overflow-y-auto overscroll-contain no-scrollbar rounded-xl border border-border/50 px-4 pb-3 pt-8">
               <div onErrorCapture={handleReadmeImgError} onClick={onRichImageClick} onMouseOver={onRichImageHover} className="markdown-body text-sm leading-relaxed text-foreground/90 prose prose-sm dark:prose-invert max-w-none
                 [&_img]:max-w-full [&_img]:rounded-lg [&_h1]:text-lg [&_h2]:text-base [&_h3]:text-sm [&_h1]:mt-4 [&_h1]:mb-2 [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h3]:mt-2 [&_h3]:mb-1
                 [&_pre]:bg-muted [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:overflow-x-auto [&_code]:text-xs
@@ -2064,6 +2106,7 @@ mdsSim && "mds-sim")}>
                 )}
               </div>
               </div>
+              </div>
             )}
           </>
         )}
@@ -2099,8 +2142,12 @@ mdsSim && "mds-sim")}>
                   圆角+细边框、固定上限（移动 24rem / 桌面 28rem）；短列表自然缩到内容高度，
                   长列表框内独立滚动（overscroll-contain 防滚动链外泄），两框外观与行为完全一致。
                   0.6.552（用户令）：框内底色与主卡片一致（去掉浅底分层）。 */}
-              <div className="my-2 max-h-[24rem] sm:max-h-[28rem] overflow-y-auto overscroll-contain no-scrollbar rounded-xl border border-border/50 px-4 py-3">
+              <div className="relative">
+              {/* 0.6.599（用户令）：框左上角展开按钮 → 从底部升起全屏阅读 */}
+              <ExpandButton label="展开更新日志" onClick={() => setExpandSection('changelog')} />
+              <div className="my-2 max-h-[24rem] sm:max-h-[28rem] overflow-y-auto overscroll-contain no-scrollbar rounded-xl border border-border/50 px-4 pb-3 pt-8">
                 <ChangelogList entries={entries} highlightLatest={app.has_update && !app.blacklisted} />
+              </div>
               </div>
             </>
           );
@@ -2108,91 +2155,10 @@ mdsSim && "mds-sim")}>
 
         </div>
 
-        {/* 底部动作区：0.6.319g（用户定稿）改 absolute 悬浮 overlay。
-            旧版「冻结底部」flex 段在胶囊上方留 20px 死区——滚动框底边裁在
-            胶囊上方 20px 处，滚动时文字在那条隐形线「消失」；且死区挡住
-            滚轮/触摸，鼠标悬停底部上下滑动时内容纹丝不动（用户实抓：
-            「底边框遮住文字内容」）。
-            改后：内容滚动框贯穿对话框最底，文字从胶囊下方滚过（胶囊浅蓝玻璃
-            半透、文字隐约可见）；胶囊本体之外全 pointer-events-none=
-            滚轮/触摸穿透，底部也能滑；胶囊位置与旧版逐像素一致
-            （319e dl-bottom 平台分支保留：Android=完整安全区 /
-            iOS=安全区-16px / 桌面=12px）。
-            ① 主操作行——两个按钮各占一半（停用/卸载、启动/卸载、更新/卸载），单按钮占满；
-            ② 「下载 fpk」= 最长一条全宽悬浮条（与设置页「保存」同款磨砂条 + 主色按钮）。 */}
-        <div
-          ref={onDlAreaRef}
-          className={cn(
-            "absolute inset-x-0 bottom-0 pointer-events-none",
-            dlBarVisible && "dl-bottom px-4 py-3 sm:px-5",
-          )}
-        >
-          {dlBarVisible && (
-          <div className="pointer-events-auto">
-            {/* 下载 fpk：全宽悬浮条（与设置页「保存」同款）。
-                社区源 + 官方 FPK 型应用显示（官方走面板 cloud 通道，
-                下载后 .fpk 复制进 FPK 下载目录）；无源已装/官方
-                docker/native(TPK) 型不显示。 */}
-            {/* 不挂 backdrop-blur：磨砂模糊要在滚动每帧重算，移动端
-                WebView GPU 吃紧时会把整个对话框的滚动/触摸反馈拖慢
-                （New Store 同款动作区就是实心底）。用近实色底+阴影
-                保留悬浮感，视觉差异极小。 */}
-            {/* 0.6.303（用户实抓）：0.6.301 残留的 rounded-b-none/border-b-0/pb-safe
-                未在 0.6.302 回退干净——移动端 pill 底部无圆角+无下边框+多 12px
-                padding = 阴影拖长、不成胶囊。恢复 0.6.283 定稿形态。 */}
-            {dlBarVisible && (
-              // 0.6.308（用户定稿）：外框白条去掉——浅色主题下 card/55=白色半透圈
-              // （浏览器实锤 computed bg=white/55），保留 p-2 间距即可，按钮直落玻璃底。
-              // 0.6.319b：移动端去掉底部 8px 内衬（胶囊贴 home 线）；桌面保持
-              // 0.6.319g：wrapper 本身 pointer-events-none（间距区滚轮/触摸穿透
-              // 到底层滚动框），只有胶囊本体 pointer-events-auto（它才是按钮）
-              <div className={cn("pointer-events-none pl-2 pr-2 pt-2 pb-0 sm:p-2", !isDesktop && "mt-2")}>
-                <button
-                  onClick={() => (fpkChecking ? undefined : dlPaused ? handleDlResume() : dlBusy ? handleDlPause() : localFpkName ? handleLocalInstall() : handleDownloadFpk())}
-                  disabled={localInstalling || fpkChecking}
-                  title={fpkChecking ? '正在检查本地缓存…' : dlBusy ? '暂停下载' : dlPaused ? '继续下载（断点续传）' : localFpkName ? '直接安装已下载的 FPK（不重新下载）' : '下载 FPK 到本地缓存'}
-                  // 0.6.319d（用户定稿）：实心蓝与整体不搭，回退浅蓝玻璃（318 定稿款）
-                  // 0.6.364（用户定稿「这些按钮的蓝底视觉太吵，都不要蓝底了」）：与
-                  // 上方「安装/打开」胶囊统一为中性玻璃底，同页不再出现蓝/中性两种主操作语言
-                  className="pointer-events-auto relative w-full h-10 overflow-hidden rounded-xl bg-muted/60 text-foreground border border-border/50 text-[14px] font-semibold flex items-center justify-center gap-1.5 hover:bg-muted active:opacity-80 transition-colors"
-                >
-                  {dlBusy && dlPct != null && (
-                    <span
-                      className="absolute inset-y-0 left-0 bg-foreground/10 transition-[width] duration-300"
-                      style={{ width: `${dlPct}%` }}
-                    />
-                  )}
-                  {dlBusy && dlPct == null && dlBytes > 0 && (
-                    // 总量未知：不确定进度条（全宽呼吸）+ 已下载大小
-                    <span className="absolute inset-0 animate-pulse bg-foreground/10" />
-                  )}
-                  <span className="relative inline-flex items-center">
-                    {fpkChecking ? (
-                      // 0.6.325 C9：首次派生未完成——占位「检查中…」，不误闪「下载 fpk」
-                      <><Loader2 className="h-3.5 w-3.5 animate-spin" />检查中…</>
-                    ) : dlBusy ? (
-                      <><Pause className="h-3.5 w-3.5" />{dlPct != null ? `暂停 ${dlPct}%` : dlBytes > 0 ? `下载中 ${formatBytes(dlBytes)}` : '暂停'}</>
-                    ) : dlPaused ? (
-                      <><Play className="h-3.5 w-3.5" />继续</>
-                    ) : localInstalling ? (
-                      // 0.6.325 C5：点击「已下载」直接安装中（SSE 消息行）
-                      <><Loader2 className="h-3.5 w-3.5 animate-spin" />{localInstallMsg || '安装中'}</>
-                    ) : localFpkName ? (
-                      // 0.6.361（用户定稿）：下载完成后直接显示「安装」（去掉 ✔ 与「已下载」），
-                      // 点击=直接安装本地缓存文件（不重新下载）
-                      <span>安装</span>
-                    ) : (
-                      // 0.6.319F（用户定稿）：idle 态去 Download 箭头只留文字（暂停/继续态图标非箭头，保留）
-                      <span>下载 fpk</span>
-                    )}
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
-          )}
-        </div>
-        </div>
+        {/* 0.6.592（用户令）：底部动作区整块下线——用户两次强调「不要在底部放按钮」。
+            原 0.6.319g 的 absolute 悬浮 overlay（主操作行 + 下载 fpk 磨砂条）已全部撤除；
+            主操作早于 0.6.366 收敛进头部 ⋯ 菜单，下载/暂存/安装状态在 0.6.590~592
+            统一收进头部状态组（转圈 + 百分比或阶段文字 + 暂停/继续/取消）。 */}        </div>
         </div>
         {/* 悬浮返回钮（移动端）：磨玻璃圆钮磁吸贴左缘半露出。
             静置 = 毛玻璃 + 比背景浅一档的半透白（不影响阅读）；拖动 = 加深为背景色 + 微放大。
@@ -2278,7 +2244,48 @@ mdsSim && "mds-sim")}>
             }}
           />
         )}
+
+        {/* 0.6.599（用户令）：README / 更新日志「从底部展开」（双端统一）。
+            放在 DialogContent 内：Radix 会把对话框外 DOM 置 inert，Sheet 的
+            Portal 若游离在外会被详情页的层叠机制挡掉。 */}
+        <ContentExpandSheet
+          open={expandSection === 'readme'}
+          onOpenChange={(o) => { if (!o) setExpandSection(null); }}
+          title="README"
+          container={detailContentRef.current}
+        >
+          <ReadmeRender
+            readme={readme || ''}
+            appKey={app.key || app.appname}
+            plain
+            /* 0.6.600（用户实报「只显示半屏」）：展开层里不能再套详情页那个
+               24rem/28rem 的小框上限，否则长 README 被裁到半屏、下面全空；
+               这里取消上限，由展开层（max-h-[92dvh]）自己封顶并整体滚动。 */
+            maxH="max-h-none"
+            overscroll={false}
+            onImageClick={onRichImageClick}
+            onImageHover={onRichImageHover}
+          />
+        </ContentExpandSheet>
+
+        <ContentExpandSheet
+          open={expandSection === 'changelog'}
+          onOpenChange={(o) => { if (!o) setExpandSection(null); }}
+          title="更新日志"
+          container={detailContentRef.current}
+        >
+          <ChangelogList
+            entries={app.changelog_entries?.length
+              ? app.changelog_entries
+              : app.changelog
+                ? [{ version: app.latest_version, text: app.changelog }]
+                : []}
+            highlightLatest={app.has_update && !app.blacklisted}
+          />
+        </ContentExpandSheet>
       </DialogContent>
+      {/* 0.6.618 分享海报：挂在 Dialog 外，避免与详情弹窗的焦点/层级互相干扰 */}
+      <SharePosterDialog app={fullApp || app} open={shareOpen} onOpenChange={setShareOpen} />
 
       {/* 预览图灯箱：createPortal 挂到 document.body + z-[100]，
           确保压在 Radix DialogOverlay(z-50) 之上（修复点击被 overlay 拦截的问题） */}
@@ -2313,6 +2320,7 @@ mdsSim && "mds-sim")}>
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => {
               pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+              zoomOverRef.current = { x: 0, y: 0 };
               // 双指落下 → 进入缩放（取消点按/滑动判定）
               if (pointers.current.size === 2) {
                 const [a, b] = [...pointers.current.values()];
@@ -2350,19 +2358,21 @@ mdsSim && "mds-sim")}>
                 const [a, b] = [...pointers.current.values()];
                 const p = pinchRef.current;
                 const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
-                const s = zoomClamp(p.s0 * (dist / p.dist));
+                const s = zoomClampScale(p.s0 * (dist / p.dist));
                 const cx = (a.x + b.x) / 2;
                 const cy = (a.y + b.y) / 2;
                 const px = (p.cx - p.rectCx - p.x0) / p.s0;
                 const py = (p.cy - p.rectCy - p.y0) / p.s0;
-                const cl = zoomPanClamp(cx - p.rectCx - s * px, cy - p.rectCy - s * py, s, p.rectW, p.rectH);
+                const cl = clampPan(cx - p.rectCx - s * px, cy - p.rectCy - s * py, zoomBounds(s, p.rectW, p.rectH));
                 setZoom({ s, x: cl.x, y: cl.y });
                 return;
               }
               // ② 缩放态单指平移
               if (zoomPanRef.current && zoom.s > 1.01) {
                 const p = zoomPanRef.current;
-                const cl = zoomPanClamp(p.tx + (e.clientX - p.x), p.ty + (e.clientY - p.y), zoom.s, p.rectW, p.rectH);
+                // 0.6.596：记录「拖到边界之外多远」——松手时据此判定是否退出灯箱
+                const cl = clampPan(p.tx + (e.clientX - p.x), p.ty + (e.clientY - p.y), zoomBounds(zoom.s, p.rectW, p.rectH));
+                zoomOverRef.current = { x: cl.overX, y: cl.overY };
                 setZoom((z) => ({ ...z, x: cl.x, y: cl.y }));
                 return;
               }
@@ -2381,8 +2391,14 @@ mdsSim && "mds-sim")}>
               if (zoom.s <= 1.02) setZoom({ s: 1, x: 0, y: 0 });
               const d = lightboxDrag.current;
               lightboxDrag.current = null;
-              // 缩放态：不响应点按关闭与翻页（退出缩放后手势恢复）
-              if (zoom.s > 1.01) return;
+              // 缩放态：点按/翻页仍不响应；但**纵向拖到图片边界后再拖**（>60px）= 退出
+              // 0.6.596（用户实报：此前必须先缩回 1× 才能上下滑动退出）
+              if (zoom.s > 1.01) {
+                const over = zoomOverRef.current;
+                zoomOverRef.current = { x: 0, y: 0 };
+                if (shouldDismissZoomedPan(over.x, over.y)) setLightbox(null);
+                return;
+              }
               if (!d || lightbox == null) return;
               // 点按在按钮上（箭头/X/重试）不触发"点按关闭"
               if (e.target instanceof Element && e.target.closest('button')) return;
@@ -2403,22 +2419,23 @@ mdsSim && "mds-sim")}>
               if (pointers.current.size < 2) pinchRef.current = null;
               zoomPanRef.current = null;
               lightboxDrag.current = null;
+              zoomOverRef.current = { x: 0, y: 0 };
               if (zoom.s <= 1.02) setZoom({ s: 1, x: 0, y: 0 });
             }}
-            onPointerLeave={() => { lightboxDrag.current = null; }}
+            onPointerLeave={() => { lightboxDrag.current = null; zoomOverRef.current = { x: 0, y: 0 }; }}
             // 桌面端滚轮缩放（以指针为锚点）
             onWheel={(e) => {
               if (lightboxError) return;
               e.preventDefault();
               const rect = e.currentTarget.getBoundingClientRect();
-              const s = zoomClamp(zoom.s * (e.deltaY < 0 ? 1.12 : 0.89));
+              const s = zoomClampScale(zoom.s * (e.deltaY < 0 ? 1.12 : 0.89));
               const cx = rect.left + rect.width / 2;
               const cy = rect.top + rect.height / 2;
               const mx = e.clientX - cx;
               const my = e.clientY - cy;
               const px = (mx - zoom.x) / zoom.s;
               const py = (my - zoom.y) / zoom.s;
-              const cl = zoomPanClamp(mx - s * px, my - s * py, s, rect.width, rect.height);
+              const cl = clampPan(mx - s * px, my - s * py, zoomBounds(s, rect.width, rect.height));
               setZoom({ s, x: cl.x, y: cl.y });
             }}
           >
@@ -2453,6 +2470,7 @@ mdsSim && "mds-sim")}>
                 }}
               >
                 <img
+                  ref={lightboxImgRef}
                   key={`${lightbox}-${lightboxRetry}`}
                   src={lightboxSrc(lightbox) + (lightboxRetry ? `${lightboxSrc(lightbox).includes('?') ? '&' : '?'}r=${lightboxRetry}` : '')}
                   alt={lightboxList[lightbox]?.alt ?? '图片'}

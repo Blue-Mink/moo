@@ -52,7 +52,7 @@
 - `Content-Type: application/json`（POST/PUT 必须）；响应 `Accept-Encoding: gzip` 时 JSON 透明压缩（SSE 与二进制直通不压缩）。
 - 列表类大响应（如 `GET /api/apps`）带 **ETag**，支持 `If-None-Match` → `304` 协商缓存。
 
-### 1.3 端点统计（2026-11-28 按代码重算，共 117 条）
+### 1.3 端点统计（2026-12-10 按代码重算，共 126 条）
 
 | 域 | 数量 |
 |---|---|
@@ -65,15 +65,16 @@
 | 收藏 | 2 |
 | 设置 | 8 |
 | 备份与缓存 | 6 |
-| FPK 下载缓存 | 6 |
-| 后台任务 | 4 |
+| FPK 下载缓存 | 8 |
+| 后台任务 | 5 |
 | 加速源 | 7 |
 | 面板与 Mate 协作 | 2 |
 | 通知系统 | 14 |
 | Moo 自更新 | 3 |
 | 官方应用中心 | 12 |
 | KSpeeder 独立应用 | 2 |
-| **合计** | **117** |
+| 分享海报 | 6 |
+| **合计** | **126** |
 
 ### 1.4 上限与超时（2026-10-01 API 审计）
 
@@ -460,6 +461,20 @@ unknown（6h）/ channel（2h，需连续两次命中才算数）四类条目，
 `one`。策略由 `PUT /api/settings` 的 `dedup_policy` 字段设置（`merge` 仍接受
 但归一为 `one`）。
 
+### 6.7 分享海报（0.6.622）
+
+详情页「分享」海报：二维码与海报暂存由后端提供，前端 canvas 合成。
+手机 WebView（iOS / 飞牛 App）里 `data:` 图片长按不弹「保存到相册」，
+所以保存流程是「上传 PNG → 拿真实图片地址 → 长按保存」。
+
+| 端点 | 说明 |
+|---|---|
+| `GET /api/share/qr?text=…&size=…` | 公开。二维码 PNG（text ≤512 字节，size 128~1024，默认 512），按 text+size 缓存 |
+| `POST /api/share/poster` | admin。请求体为 PNG 原始字节（≤12 MiB，校验 PNG 魔数），也接受 `{"b64":"…"}`（面板网关会拦二进制 body）；响应 `{"id","url","ttl"}`，`url` = `/api/share/poster/<id>.png` |
+| `PATCH /api/share/poster`<br>`PUT /api/share/poster` | admin。与 POST 同一处理器（网关对带自定义头的 POST 不友好，前端优先用它们上传）；请求体同上，返回同 POST |
+| `GET /api/share/poster/{id}` | 公开（`<img>` 带不上管理头）。随机 id 取图，`Cache-Control: no-store`；TTL 30 分钟，最多 32 张 / 48 MiB；`?download=1` 返回附件头 |
+| `POST /api/share/diag` | 公开。前端保存/分享失败时上报诊断（body ≤2 KiB，`{a,p,ok,e,f}`），只写服务端日志，返回 204 |
+
 ---
 
 ## 7. 安装 / 更新 / 卸载 / 下载
@@ -471,7 +486,8 @@ unknown（6h）/ channel（2h，需连续两次命中才算数）四类条目，
 | `POST /api/apps/{key}/install` | 安装（下载 FPK → 校验 sha256 → appcenter 安装/升级） |
 | `POST /api/apps/{key}/stage` | 仅下载+暂存 FPK（SSE 进度；供「先下载、后弹安装向导」流程使用，下载完成后 `GET /wizard` 缓存命中） |
 | `POST /api/apps/{key}/update` | 更新到 `available_version`（保留 @appdata 数据） |
-| `POST /api/apps/{key}/uninstall` | 卸载（走平台标准管线） |
+| `POST /api/apps/{key}/uninstall` | 卸载（走平台标准管线）。`?delete_data=1` = 连 `@appdata/<appname>` 一并删除；缺省 / `0` = 保留数据（0.6.615，其余取值 400） |
+| `POST /api/ops/{id}/cancel` | 取消排队中/运行中的操作（0.6.587；真取消 ctx，终态 `canceled`） |
 | `POST /api/apps/{key}/download-task` | 仅下载 FPK 到缓存（不安装），生成可暂停/续传任务 |
 | `POST /api/apps/{key}/task/pause` | 暂停下载任务 |
 | `POST /api/apps/{key}/task/resume` | 恢复下载任务 |
@@ -672,7 +688,9 @@ token 只出现在响应体，不写日志；Moo Mate 侧缓存 2 分钟，不�
 | `GET /api/fpk-downloads` | admin | 已下载 FPK 列表 `[FpkDownloadFile]` |
 | `DELETE /api/fpk-downloads/{name}` | admin | 删除缓存包 |
 | `POST /api/fpk-downloads/upload` | admin | 上传本地 FPK（multipart 字段 `file`，仅 `.fpk`，≤512MB，同名覆盖；返回 `{name,size,replaced}`，上传后即可列表内安装） |
+| `POST /api/fpk-downloads/install-path` | admin + SSE | 按**服务端绝对路径**安装本地 FPK（文件管理器双击 `.fpk` 的入口，`?path=<绝对路径>`；仅接受存储卷 `/volN` 内的常规 `.fpk`，≤512MB，软链解析后仍需在卷内） |
 | `POST /api/fpk-downloads/batch-delete` | admin | 批量删除缓存包（body `{names:[...]}`，≤500 项；非法名/失败逐项回 `failed`，文件已不存在计入 `deleted`；返回 `{deleted,failed}`） |
+| `POST /api/fpk-downloads/signature` | admin | 安装前签名预检：body `{"path":"/volN/x.fpk"}` 或 `{"name":"x.fpk"}`（下载缓存内）；返回 `{ok,app_name,version,status,reason,requires_confirmation}`，未签名/自签无效/无法校验时前端先弹确认 |
 | `POST /api/fpk-downloads/{name}/install` | admin + SSE | 用缓存包安装/升级（跳过下载阶段） |
 | `GET /api/fpk-downloads/{name}/wizard` | admin | 探测缓存包安装向导定义（直读 FPK 内 wizard/install，无需 staging） |
 

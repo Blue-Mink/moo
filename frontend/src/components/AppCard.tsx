@@ -1,6 +1,7 @@
 import React from 'react';
+import { canCancelOp } from '@/lib/appOpState';
 import type { AppInfo, AppOperation } from '../api/client';
-import { availableVersionLabel, installedVersionLabel, appWebUrl, appDownloadLabel, sourceLabel, effectiveMaintainer, descriptionPlainText, hasActiveUpdate } from '../api/client';
+import { availableVersionLabel, installedVersionLabel, appWebUrl, appDownloadLabel, appRoleBadges, appRoleLabel, descriptionPlainText, hasActiveUpdate } from '../api/client';
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,6 @@ import {
   RefreshCw, 
   Package,
   ArrowRight,
-  X,
   BellOff,
   Globe,
   User,
@@ -248,52 +248,32 @@ const AppCard: React.FC<AppCardProps> = ({ app, operation, onInstall, onUpdate, 
               </span>
               <div className="flex items-start flex-wrap gap-1 min-w-0">
               {(() => {
-                const src = sourceLabel(app);
-                const author = effectiveMaintainer(app);
-                const dist = app.distributor;
-                // 徽章词条已在搜索框（多选叠加）→ 命中徽章渲染选中态（实心 + ✓）
-                const aSrc = !!activeTerms && !!src && activeTerms.includes(src);
-                const aAuth = !!activeTerms && !!author && activeTerms.includes(author);
-                const aDist = !!activeTerms && !!dist && activeTerms.includes(dist);
+                const groups = appRoleBadges(app);
+                const onPick = onSourceFilter || onAuthorFilter || onDistributorFilter;
                 // 0.6.319b：与顶部分类胶囊同款语言——默认中性，筛选选中才变蓝
                 // 0.6.319d（用户定稿）：12px+regular+灰色，视觉退居简介之后
                 const pillBase = "inline-flex items-start gap-1 rounded-full border px-2 py-[3px] max-w-full text-xs leading-[17px] font-normal transition-colors";
                 const pillCls = (active: boolean) => cn(pillBase, active ? "bg-primary/15 text-primary border-primary/40" : "bg-muted/50 text-muted-foreground border-border/40 hover:bg-muted");
+                if (!onPick) return null;
                 return (<>
-                  {/* 所有应用都标注来源：官方→飞牛应用中心源、内置→fnos-store、外部源→显示名 */}
-                  {src && onSourceFilter && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onSourceFilter(src); }}
-                      className={pillCls(aSrc)}
-                      title={aSrc ? `正在筛选「${src}」源 · 点击清除` : `只看「${src}」源的应用`}
-                    >
-                      <Globe className="h-3 w-3 mt-px shrink-0" />
-                      <span className="min-w-0 break-words">{src}</span>
-                      {aSrc && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                    </button>
-                  )}
-                  {author && onAuthorFilter && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onAuthorFilter(author); }}
-                      className={pillCls(aAuth)}
-                      title={aAuth ? `正在筛选「${author}」· 点击清除` : `只看「${author}」开发的应用`}
-                    >
-                      <User className="h-3 w-3 mt-px shrink-0" />
-                      <span className="min-w-0 break-words">{author}</span>
-                      {aAuth && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                    </button>
-                  )}
-                  {dist && dist !== author && onDistributorFilter && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onDistributorFilter(dist); }}
-                      className={pillCls(aDist)}
-                      title={aDist ? `正在筛选「${dist}」· 点击清除` : `只看「${dist}」发布的应用`}
-                    >
-                      <Package className="h-3 w-3 mt-px shrink-0" />
-                      <span className="min-w-0 break-words">{dist}</span>
-                      {aDist && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                    </button>
-                  )}
+                  {/* 0.6.606：同名角色合并为一枚（图标前置、名称只出现一次），三者点击同为文本筛选 */}
+                  {groups.map(g => {
+                    const active = !!activeTerms && activeTerms.includes(g.name);
+                    return (
+                      <button
+                        key={g.name}
+                        onClick={(e) => { e.stopPropagation(); onPick(g.name); }}
+                        className={pillCls(active)}
+                        title={active ? `正在筛选「${g.name}」· 点击清除` : `只看「${g.name}」（${appRoleLabel(g.roles)}）的应用`}
+                      >
+                        {g.roles.includes('source') && <Globe className="h-3 w-3 mt-px shrink-0" />}
+                        {g.roles.includes('author') && <User className="h-3 w-3 mt-px shrink-0" />}
+                        {g.roles.includes('distributor') && <Package className="h-3 w-3 mt-px shrink-0" />}
+                        <span className="min-w-0 break-words">{g.name}</span>
+                        {active && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
+                      </button>
+                    );
+                  })}
                 </>);
               })()}
               </div>
@@ -347,8 +327,8 @@ const AppCard: React.FC<AppCardProps> = ({ app, operation, onInstall, onUpdate, 
             
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs text-muted-foreground min-w-0 tabular-nums">
-                <span className="shrink-0">{getStepText(operation.step)}</span>
-                {operation.step === 'downloading' && operation.speed != null && operation.speed > 0 ? (
+                <span className="shrink-0">{getStepText(operation.phase === 'download' ? 'downloading' : operation.step)}</span>
+                {operation.phase === 'download' && operation.speed != null && operation.speed > 0 ? (
                   <>
                     <span className="shrink-0">{formatSpeed(operation.speed)}</span>
                     {operation.downloaded != null && operation.total != null && operation.total > 0 && (
@@ -360,13 +340,13 @@ const AppCard: React.FC<AppCardProps> = ({ app, operation, onInstall, onUpdate, 
                 )}
               </div>
               
-              {(operation.step === 'downloading' || operation.step === 'pulling') && operation.cancel && (
+              {canCancelOp(operation) && (
                 <button
                   onClick={() => onCancelOp?.(app)}
-                  className="shrink-0 p-0.5 rounded-full text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
-                  title="取消"
+                  className="shrink-0 h-6 px-2.5 rounded-md border border-border/60 text-[11px] leading-none text-muted-foreground hover:text-destructive hover:border-destructive/50 transition-colors"
+                  title="取消下载" data-testid="cancel-download"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  取消
                 </button>
               )}
             </div>

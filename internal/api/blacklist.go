@@ -360,6 +360,12 @@ func (s *Server) loadBlacklistLKG() ([]blacklistEntry, time.Time, bool) {
 // 那一刻的地址快照，避免运行中再次读全局配置（与 Cleanup 竞态）。
 func (s *Server) blacklistStateFor(urls []string) *blacklistState {
 	k := strings.Join(urls, "|")
+	// 单测会注入不同的 BlacklistLKGPath（含 -count=2 的重复运行）；把注入路径
+	// 也纳入缓存键，避免上一个用例的 LKG 结果泄漏到下一个（2026-12-08 审计 F3）。
+	// 生产路径恒定，键与行为不变。
+	if p := s.blacklistLKGFile(); p != "" {
+		k += "|" + p
+	}
 	blacklistStatesMu.Lock()
 	defer blacklistStatesMu.Unlock()
 	st, ok := blacklistStates[k]

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"moo/internal/operation"
@@ -131,12 +132,20 @@ func (s *Server) sseFollowOp(ctx context.Context, w http.ResponseWriter, f http.
 			// running：进度/消息变化才推送（避免刷屏）。
 			pct := int(st.Progress / 2)
 			if first || st.Msg != lastMsg || pct != lastPct {
-				sseSend(w, f, opEvent(id, map[string]any{"step": st.Kind, "progress": st.Progress, "message": st.Msg}))
+				ev := map[string]any{"step": st.Kind, "progress": st.Progress, "message": st.Msg}
+				if ph := opPhase(st.Msg); ph != "" {
+					ev["phase"] = ph
+				}
+				sseSend(w, f, opEvent(id, ev))
 				lastMsg, lastPct = st.Msg, pct
 			}
 		case operation.StateDone:
 			s.finalizeOp(*st)
 			sseSend(w, f, opEvent(id, map[string]any{"step": "done", "progress": 100, "message": st.Msg}))
+			return
+		case operation.StateCanceled:
+			// 0.6.587：用户主动取消 —— 独立终态，前端据此清卡片并提示「已取消」。
+			sseSend(w, f, opEvent(id, map[string]any{"step": "canceled", "progress": st.Progress, "message": st.Msg}))
 			return
 		case operation.StateError:
 			msg := st.Err
@@ -165,4 +174,21 @@ func (s *Server) sseFollowOp(ctx context.Context, w http.ResponseWriter, f http.
 		case <-time.After(700 * time.Millisecond):
 		}
 	}
+}
+
+// opPhase 0.6.589：从操作进度消息推断「当前阶段」，供前端决定是否显示「取消」。
+// 只放行下载阶段——安装/校验/卸载中取消会留下半完成状态。
+// 不能让前端按 step 判断：SSE 的 step 是操作种类（install/stage/update/
+// uninstall），下载阶段同样发 "install"，这正是「下载中看不到取消」的根因。
+func opPhase(msg string) string {
+	switch {
+	case strings.Contains(msg, "下载安装包"),
+		// 0.6.595：官方通道的下载文案是「下载官方安装包… N%」（中间夹了「官方」，
+		// 不含连续子串「下载安装包」）——漏这一条会让官方下载阶段看不到「取消」。
+		strings.Contains(msg, "下载官方安装包"),
+		strings.Contains(msg, "复用已下载的安装包"),
+		strings.Contains(msg, "下载中"):
+		return "download"
+	}
+	return ""
 }

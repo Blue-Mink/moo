@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AppInfo, AppOperation } from '../api/client';
 import {
-  sourceLabel, effectiveMaintainer, descriptionPlainText, appWebUrl,
+  appRoleBadges, appRoleLabel, descriptionPlainText, appWebUrl,
   availableVersionLabel, installedVersionLabel, appDownloadLabel,
   hasActiveUpdate,
   downloadFpk, fetchFpkDownloadWizard, installFpkDownload,
@@ -181,7 +181,7 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
     if (fpkBusy || !hasSource) return;
     setFpkBusy(true);
     let doneMsg = '';
-    downloadFpk(app.appname, (ev) => { if (ev.step === 'done' && ev.message) doneMsg = ev.message; })
+    downloadFpk(app.key || app.appname, (ev) => { if (ev.step === 'done' && ev.message) doneMsg = ev.message; })
       .promise
       .then(async () => {
         toast.success(doneMsg || 'FPK 下载完成');
@@ -450,30 +450,25 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
         </div>
         <div className="flex-1 min-w-0 flex items-center gap-1.5 flex-wrap">
           {(() => {
-            const src = sourceLabel(app);
-            const author = effectiveMaintainer(app);
-            const aSrc = !!activeTerms && !!src && activeTerms.includes(src);
-            const aAuth = !!activeTerms && !!author && activeTerms.includes(author);
-            const aDist = !!activeTerms && !!app.distributor && activeTerms.includes(app.distributor);
+            const groups = appRoleBadges(app);
+            const onPick = onSourceFilter || onAuthorFilter || onDistributorFilter;
             // 0.6.308（用户定稿）：选中态=移动端行徽章同款实心蓝（用户实看满意，网页端对齐）
 // 0.6.319c（用户定稿）：胶囊字号统一=13px（原 11px 覆盖移除，line-height 17px 不变，行高零变化）
 const pill = (active: boolean) => cn(META_PILL, 'shrink-0', active && 'bg-primary/15 text-primary border-primary/40');
             return (<>
-              {src && onSourceFilter && (
-                <button onClick={() => onSourceFilter(src)} className={pill(aSrc)} title={aSrc ? `正在筛选「${src}」源 · 点击清除` : `只看「${src}」源的应用`}>
-                  <Globe className="h-3 w-3 mt-px shrink-0" /><span className="min-w-0 break-words">{src}</span>
-                </button>
-              )}
-              {author && onAuthorFilter && (
-                <button onClick={() => onAuthorFilter(author)} className={pill(aAuth)} title={aAuth ? `正在筛选「${author}」· 点击清除` : `只看「${author}」开发的应用`}>
-                  <User className="h-3 w-3 mt-px shrink-0" /><span className="min-w-0 break-words">{author}</span>
-                </button>
-              )}
-              {app.distributor && app.distributor !== author && onDistributorFilter && (
-                <button onClick={() => onDistributorFilter(app.distributor!)} className={pill(aDist)} title={`只看「${app.distributor}」发布的应用`}>
-                  <Package className="h-3 w-3 mt-px shrink-0" /><span className="min-w-0 break-words">{app.distributor}</span>
-                </button>
-              )}
+              {/* 0.6.606：源/开发者/发布者同名合并为一枚，图标前置、名称只出现一次 */}
+              {onPick && groups.map(g => {
+                const active = !!activeTerms && activeTerms.includes(g.name);
+                return (
+                  <button key={g.name} onClick={() => onPick(g.name)} className={pill(active)}
+                    title={active ? `正在筛选「${g.name}」· 点击清除` : `只看「${g.name}」（${appRoleLabel(g.roles)}）的应用`}>
+                    {g.roles.includes('source') && <Globe className="h-3 w-3 mt-px shrink-0" />}
+                    {g.roles.includes('author') && <User className="h-3 w-3 mt-px shrink-0" />}
+                    {g.roles.includes('distributor') && <Package className="h-3 w-3 mt-px shrink-0" />}
+                    <span className="min-w-0 break-words">{g.name}</span>
+                  </button>
+                );
+              })}
               {app.category && (
                 <span className={cn(META_PILL, 'pointer-events-none shrink-0')} title={`分类：${categoryLabel(app.category)}`}>
                   <Tag className="h-3 w-3 mt-px shrink-0" /><span className="min-w-0 break-words">{categoryLabel(app.category)}</span>

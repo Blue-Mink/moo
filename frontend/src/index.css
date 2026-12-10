@@ -504,3 +504,36 @@ section[aria-label="Notifications alt+T"] [data-sonner-toast] {
 .markdown-body p[align="center"] > a > img {
   display: inline-block;
 }
+
+/* 0.6.597（用户报）：iOS 飞牛 App 内点应用源输入框，页面被整体放大。
+   根因 = WebKit 规则：聚焦的 input/textarea/select 计算字号 <16px 时自动 zoom。
+   修复 = 窄屏（<768px）把可输入控件统一到 16px；桌面字号不变（md+ 仍按各自
+   text-xs/text-sm）。本段不放进 @layer，故优先于 Tailwind utilities；
+   排除 checkbox/radio/range/color（字号无意义）。 */
+/* 命中条件：窄屏（竖屏手机/小窗）或触屏设备（含手机横屏 844px 宽，
+   只看宽度会漏掉）。桌面鼠标环境不命中，字号保持原样。 */
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  /* 0.6.598（用户报「输入框里默认文字变大了」）：16px 是防 iOS 聚焦缩放的
+     硬要求，但提示文字不必跟着放大——placeholder 单独回到 12px，观感与
+     改造前的 text-xs 一致；控件本体仍是 16px，iOS 不会 zoom。 */
+  input::placeholder,
+  textarea::placeholder {
+    font-size: 0.75em;
+  }
+  /* 多行框（应用源批量输入等）原先是 text-xs + leading-relaxed，16px 下
+     行高 1.625 会显得很松散，收紧到 1.45。 */
+  textarea {
+    line-height: 1.45;
+  }
+}
+
+/* 与 focus zoom 是两套机制：防 iOS 横屏/旋转时字体被自动放大。 */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}

@@ -17,13 +17,19 @@ import (
 func (s *Server) datadirHealth(w http.ResponseWriter, r *http.Request) {
 	dir := config.DataDir()
 	rejected, failed := config.SaveStats()
+	insecure := config.SaveInsecureCount()
+	plaintext := config.SavePlaintextCount()
 	resp := map[string]any{
 		"data_dir":      dir,
 		"data_dir_src":  datadirSourceLabel(),
 		"app_name":      config.AppName(),
 		"save_rejected": rejected,
 		"save_failed":   failed,
-		"ok":            rejected == 0 && failed == 0,
+		// 2026-11-28 安全加固 P2：凭据加密不可用 → 拒绝写盘（不落明文）
+		"save_insecure":  insecure,
+		"save_plaintext": plaintext,
+		"codec_ready":    config.CodecReady(),
+		"ok":             rejected == 0 && failed == 0 && insecure == 0 && plaintext == 0 && config.CodecReady(),
 	}
 	if v, err := config.ReadDataDirOwner(dir); err == nil {
 		resp["owner"] = v

@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // startMockDaemon 在临时 unix socket 上起一个模拟 appcenter daemon，
@@ -180,6 +182,30 @@ func TestWaitSelfUpdateTask(t *testing.T) {
 	selfUpdateSocketPath = sock3
 	if err := waitSelfUpdateTask(t.Context(), "t-3"); err == nil {
 		t.Error("失败状态应报错")
+	}
+}
+
+// 2026-12-08 审计 F1：任务永不结束时必须在注入的截止时间内返回，且远小于
+// go test 的默认 10 分钟（生产仍用 15 分钟 selfTaskDeadline，不受影响）。
+func TestWaitSelfUpdateTaskUntil_Timeout(t *testing.T) {
+	sock, closeDaemon := startMockDaemon(t, map[string]http.HandlerFunc{
+		"/rpc/v1/common/status": func(w http.ResponseWriter, r *http.Request) {
+			writeEnvelope(w, map[string]any{"status": 1}) // 永远 running
+		},
+	})
+	defer closeDaemon()
+	old := selfUpdateSocketPath
+	selfUpdateSocketPath = sock
+	defer func() { selfUpdateSocketPath = old }()
+
+	t0 := time.Now()
+	err := waitSelfUpdateTaskUntil(t.Context(), "t-timeout", time.Now().Add(300*time.Millisecond))
+	el := time.Since(t0)
+	if err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("应在截止时间返回超时错误，实际 err=%v", err)
+	}
+	if el > 3*time.Second {
+		t.Fatalf("超时用例耗时 %v，应远小于 3s（否则会拖垮整包）", el)
 	}
 }
 

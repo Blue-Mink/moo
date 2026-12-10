@@ -54,6 +54,8 @@ import (
 //   POST /rpc/v1/download/status {"downloadTaskId"} → {status, appName, version, packageType, installed, path}
 //   POST /rpc/v1/update/info     {appName, updateVersion, packageType, language} → {wizardInfo:{installedVolumeID,...}}
 //   POST /rpc/v1/update/task     {appName, updateVersion, packageType, systemParameters, customParameters, language} → {"taskId"}
+//   systemParameters.signatureConfirmation = update/info 返回的 packageVerification.fingerprint
+//   （fnOS 1.2.1202 起未签名/自签包升级必须回传该指纹，否则任务 10900 失败）
 //   POST /rpc/v1/common/status   {"taskId"} → {status, message, outputText}
 //   状态码：1=运行中 2=成功 5=未知任务
 //
@@ -174,9 +176,31 @@ func pickSelfUpdateAsset(assets []selfUpdateAsset, suffix string) (url, name str
 // 耗尽 60/h，实测 core remaining=0）就必然落到兜底，然后 100% 失败，且报错
 // 误导为「release 未附签名资产」（实际资产齐全）。发布流程本就要求三件套，
 // 侧车 URL 可直接由 FPK URL 拼出。
-func selfUpdateFallbackAsset(tag string) (assetURL, assetName string) {
+// selfUpdateEndpoint 当前生效的自更新发布端点（0.6.607）。
+// config 可把它指到自建 Gitea 做内网演练；默认仍是官方 GitHub。
+// 安全边界：只改「去哪儿探测/下载」，验签仍是 go:embed 内嵌 minisign 公钥
+// + .sha256 双校验（fail-closed），其它源无法产出可安装的未签名包。
+type selfUpdateEndpoint struct{ apiBase, webBase, repo string }
+
+func (s *Server) selfUpdateEndpoint() selfUpdateEndpoint {
+	ep := selfUpdateEndpoint{apiBase: selfUpdateAPIBase, webBase: selfUpdateWebBase, repo: selfUpdateRepo}
+	if s == nil || s.cfg() == nil {
+		return ep
+	}
+	if b := strings.TrimRight(strings.TrimSpace(s.cfg().SelfUpdateBase), "/"); b != "" {
+		ep.webBase = b
+		ep.apiBase = b + "/api/v1"
+	}
+	if r := strings.TrimSpace(s.cfg().SelfUpdateRepo); r != "" {
+		ep.repo = r
+	}
+	return ep
+}
+
+func (s *Server) selfUpdateFallbackAsset(tag string) (assetURL, assetName string) {
 	// 规则单源：三件套拼装只在 internal/release.FallbackAssets 里实现一份。
-	a := release.FallbackAssets(selfUpdateWebBase, selfUpdateRepo, tag, selfUpdateArchSuffix())
+	ep := s.selfUpdateEndpoint()
+	a := release.FallbackAssets(ep.webBase, ep.repo, tag, selfUpdateArchSuffix())
 	if i := strings.LastIndex(a.FPK, "/"); i >= 0 {
 		return a.FPK, a.FPK[i+1:]
 	}
@@ -333,7 +357,8 @@ func (s *Server) doGitHubGET(url string) (*http.Response, error) {
 }
 
 func (s *Server) doProbe() (tag, assetURL, asset, shaURL, minisigURL, body string, rateLimitUntil time.Time, err error) {
-	apiURL := selfUpdateAPIBase + "/repos/" + selfUpdateRepo + "/releases/latest"
+	ep := s.selfUpdateEndpoint()
+	apiURL := ep.apiBase + "/repos/" + ep.repo + "/releases/latest"
 
 	resp, gerr := s.doGitHubGET(apiURL)
 	var apiErr error
@@ -411,7 +436,7 @@ func (s *Server) doProbe() (tag, assetURL, asset, shaURL, minisigURL, body strin
 	if tagInvalid {
 		if ltag, lerr := s.probeReleaseList(); lerr == nil {
 			log.Printf("[selfupdate] %v，改用 release 列表兜底命中 v%s", apiErr, ltag)
-			assetURL, asset := selfUpdateFallbackAsset(ltag)
+			assetURL, asset := s.selfUpdateFallbackAsset(ltag)
 			return ltag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", "", rateLimitUntil, nil
 		} else {
 			apiErr = fmt.Errorf("%v（release 列表兜底: %v）", apiErr, lerr)
@@ -422,28 +447,28 @@ func (s *Server) doProbe() (tag, assetURL, asset, shaURL, minisigURL, body strin
 	wtag, werr := s.probeWebLatest()
 	if werr == nil {
 		log.Printf("[selfupdate] API 通道失败（%v），web 兜底命中 v%s", apiErr, wtag)
-		assetURL, asset := selfUpdateFallbackAsset(wtag)
+		assetURL, asset := s.selfUpdateFallbackAsset(wtag)
 		return wtag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", "", rateLimitUntil, nil
 	}
 	// 兜底 2（0.6.371）：Moo 自索引 moo.json（raw CDN）
 	itag, ierr := s.probeSelfIndexLatest()
 	if ierr == nil {
 		log.Printf("[selfupdate] API/web 通道失败（%v / %v），moo.json 索引兜底命中 v%s", apiErr, werr, itag)
-		assetURL, asset := selfUpdateFallbackAsset(itag)
+		assetURL, asset := s.selfUpdateFallbackAsset(itag)
 		return itag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", "", rateLimitUntil, nil
 	}
 	// 兜底 3：Moo 自索引经用户配置的 GitHub 加速镜像（国内直连 raw 常断流）
 	imtag, imerr := s.probeSelfIndexMirrorLatest()
 	if imerr == nil {
 		log.Printf("[selfupdate] API/web/moo.json 直连失败（%v / %v / %v），索引镜像兜底命中 v%s", apiErr, werr, ierr, imtag)
-		assetURL, asset := selfUpdateFallbackAsset(imtag)
+		assetURL, asset := s.selfUpdateFallbackAsset(imtag)
 		return imtag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", "", rateLimitUntil, nil
 	}
 	// 兜底 4：FnDepot 公开源版本号（raw CDN，不受 moo 仓负缓存 404 影响）
 	jtag, jerr := s.probeFnDepotLatest()
 	if jerr == nil {
 		log.Printf("[selfupdate] API/web 通道失败（%v / %v），FnDepot 源兜底命中 v%s", apiErr, werr, jtag)
-		assetURL, asset := selfUpdateFallbackAsset(jtag)
+		assetURL, asset := s.selfUpdateFallbackAsset(jtag)
 		return jtag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", "", rateLimitUntil, nil
 	}
 	// 兜底 5（0.6.300）：FnDepot 源经用户 GitHub 加速镜像。国内 NAS 直连
@@ -453,7 +478,7 @@ func (s *Server) doProbe() (tag, assetURL, asset, shaURL, minisigURL, body strin
 	mtag, merr := s.probeFnDepotMirrorLatest()
 	if merr == nil {
 		log.Printf("[selfupdate] 前四条通道全失败，FnDepot 镜像兜底命中 v%s", mtag)
-		assetURL, asset := selfUpdateFallbackAsset(mtag)
+		assetURL, asset := s.selfUpdateFallbackAsset(mtag)
 		return mtag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", "", rateLimitUntil, nil
 	}
 	return "", "", "", "", "", "", rateLimitUntil,
@@ -465,12 +490,14 @@ func (s *Server) doProbe() (tag, assetURL, asset, shaURL, minisigURL, body strin
 // GET https://github.com/{repo}/releases/latest → /releases/tag/vX.Y.Z。
 // 国内 NAS 出口偶发分钟级断流（0.6.299 主 NAS 实测），网络类错误重试一次。
 func (s *Server) probeWebLatest() (string, error) {
+	ep := s.selfUpdateEndpoint()
+	webURL := ep.webBase + "/" + ep.repo + "/releases/latest"
 	c := netx.NewClient(selfDlTimeout)
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Get(selfUpdateWebBase + "/" + selfUpdateRepo + "/releases/latest")
+	resp, err := c.Get(webURL)
 	if err != nil {
 		time.Sleep(1500 * time.Millisecond)
-		if resp2, err2 := c.Get(selfUpdateWebBase + "/" + selfUpdateRepo + "/releases/latest"); err2 == nil {
+		if resp2, err2 := c.Get(webURL); err2 == nil {
 			resp = resp2
 		} else {
 			return "", fmt.Errorf("web 探测失败: %w", err2)
@@ -764,7 +791,8 @@ func isMooVersionTag(s string) bool {
 // 只在「API 200 但 tag 形态非法」时调用：既不会在 403 限流时多打一次 API，
 // 也不依赖 latest 指针——即便 mate 永远占着 latest 也能拿到正确的 Moo 版本。
 func (s *Server) probeReleaseList() (string, error) {
-	u := selfUpdateAPIBase + "/repos/" + selfUpdateRepo + "/releases?per_page=10"
+	ep := s.selfUpdateEndpoint()
+	u := ep.apiBase + "/repos/" + ep.repo + "/releases?per_page=10"
 	resp, err := s.doGitHubGET(u)
 	if err != nil {
 		return "", fmt.Errorf("release 列表探测失败: %w", err)
@@ -993,6 +1021,19 @@ func (s *Server) storeUpdateSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// fnOS 1.2.1202 起：未签名/自签无效包的 update/task 必须携带包指纹，
+	// 否则 daemon 以 10900 拒绝（见文件头通道说明）。
+	systemParameters, sigOK := selfUpdateSystemParameters(volume, info.PackageVerification)
+	if !sigOK {
+		msg := "安装包签名需要人工确认，但应用中心未返回可确认的包指纹"
+		failNotify("签名确认", msg)
+		sseSend(w, f, map[string]any{
+			"step":  "error",
+			"error": msg + "。请在飞牛应用中心「手动安装」上传本次 FPK 完成更新（切勿先卸载原应用）。",
+		})
+		return
+	}
+
 	// P1-2：提交前记 journal（新进程启动时对账 confirmed/failed/unknown）。
 	s.recordSelfUpdateSubmitted(cur, staged.Version)
 
@@ -1005,15 +1046,10 @@ func (s *Server) storeUpdateSSE(w http.ResponseWriter, r *http.Request) {
 		TaskID string `json:"taskId"`
 	}
 	err = daemonCall(ctx, "/rpc/v1/update/task", map[string]any{
-		"appName":       staged.AppName,
-		"updateVersion": staged.Version,
-		"packageType":   staged.PackageType,
-		"systemParameters": map[string]any{
-			"agreedToProtocol": true,
-			"installVolumeID":  volume,
-			"dataVolumeId":     volume,
-			"immediateStart":   false, // daemon 升级后自动恢复原运行状态
-		},
+		"appName":          staged.AppName,
+		"updateVersion":    staged.Version,
+		"packageType":      staged.PackageType,
+		"systemParameters": systemParameters,
 		"customParameters": []any{},
 		"language":         lang.From(ctx),
 	}, &task)
@@ -1566,12 +1602,62 @@ type selfUpdateInfo struct {
 	WizardInfo struct {
 		InstalledVolumeID int `json:"installedVolumeID"`
 	} `json:"wizardInfo"`
+	PackageVerification selfPackageVerification `json:"packageVerification"`
+}
+
+// selfPackageVerification 是 update/info 返回的包签名核验结果。
+// fnOS 1.2.1202 起：未签名（unsigned/signature_missing）与自签无效
+// （invalid/signature_invalid）都会返回 requiresConfirmation=true，
+// 调用方必须在 update/task 的 systemParameters.signatureConfirmation 里
+// 回传该包指纹，否则升级任务以 10900 失败（实测）。
+type selfPackageVerification struct {
+	Status               string `json:"status"`
+	Reason               string `json:"reason"`
+	Fingerprint          string `json:"fingerprint"`
+	RequiresConfirmation bool   `json:"requiresConfirmation"`
+}
+
+// confirmation 返回需要回传的签名确认值。第二个返回值 false 表示
+// daemon 要求确认却没有给出指纹——此时必须中止，不能盲目提交。
+func (pv selfPackageVerification) confirmation() (string, bool) {
+	if !pv.RequiresConfirmation {
+		return "", true
+	}
+	if pv.Fingerprint == "" {
+		return "", false
+	}
+	return pv.Fingerprint, true
+}
+
+// selfUpdateSystemParameters 构造 update/task 的 systemParameters。
+// 返回 false 表示 daemon 要求签名确认但没有可回传的指纹，调用方必须中止。
+func selfUpdateSystemParameters(volume int, pv selfPackageVerification) (map[string]any, bool) {
+	conf, ok := pv.confirmation()
+	if !ok {
+		return nil, false
+	}
+	params := map[string]any{
+		"agreedToProtocol": true,
+		"installVolumeID":  volume,
+		"dataVolumeId":     volume,
+		"immediateStart":   false, // daemon 升级后自动恢复原运行状态
+	}
+	if conf != "" {
+		params["signatureConfirmation"] = conf
+	}
+	return params, true
 }
 
 // waitSelfUpdateTask 轮询升级任务直到终态。读状态失败只说明读不到
 // （daemon 在高负载下会瞬时失败），不能当作任务失败——继续轮询。
 func waitSelfUpdateTask(ctx context.Context, taskID string) error {
-	deadline := time.Now().Add(selfTaskDeadline)
+	return waitSelfUpdateTaskUntil(ctx, taskID, time.Now().Add(selfTaskDeadline))
+}
+
+// waitSelfUpdateTaskUntil 是 waitSelfUpdateTask 的可注入截止时间版本：
+// 单测必须能在秒级验证「永不结束的任务会超时返回」，否则用例会跟着
+// 15 分钟生产截止时间一起挂到 go test 的 10 分钟默认超时（2026-12-08 实锤）。
+func waitSelfUpdateTaskUntil(ctx context.Context, taskID string, deadline time.Time) error {
 	for time.Now().Before(deadline) {
 		var st struct {
 			Status     int    `json:"status"`

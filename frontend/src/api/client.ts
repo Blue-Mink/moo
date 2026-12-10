@@ -396,6 +396,11 @@ export interface UpdateProgress {
   error?: string;
   /** 失败原因的结构化补充（升级向导缺项等）。 */
   detail?: OperationErrorDetail;
+  /** 0.6.616（B1）：同一应用已有长操作在跑时后端发的拒绝（step 仍是 error，
+   *  但**不是失败终态**）：busy=true 且 existing_op = 那条操作的 id。
+   *  前端切到该操作继续跟随（见 streamSSE 的 switchOp 分支）。 */
+  busy?: boolean;
+  existing_op?: string;
   speed?: number;
   downloaded?: number;
   total?: number;
@@ -403,6 +408,13 @@ export interface UpdateProgress {
 
 export interface AppOperation {
   step: string;
+  /** 0.6.589：后端推断的当前阶段（目前只有 "download"）。step 是操作种类
+   * （install/stage/update），下载阶段同样发 install，不能用来判断能否取消。 */
+  phase?: string;
+  /** 0.6.587：后端操作 id（真取消接口 /api/ops/{id}/cancel 用）。 */
+  id?: string;
+  /** 0.6.586：底层 appname（操作表按卡片 key 键控；busy 判定跨源识别用，可选）。 */
+  appname?: string;
   progress: number;
   message: string;
   cancel?: () => void;
@@ -411,8 +423,17 @@ export interface AppOperation {
   total?: number;
 }
 
-export const fetchApps = async (): Promise<AppsResponse> => {
-  const response = await apiFetch(apiUrl('/api/apps'));
+/**
+ * GET /api/apps；可选 `?source=<源 id>`。
+ * 0.6.611（B-DEDUP-TRUESOURCE）：带 source 的请求是**显式上下文**——后端不施加
+ * 去重隐藏，返回该源全部卡片（含在「去重」档下被隐藏的非代表卡）。
+ * 不带 source 的全量响应仍走 body 缓存 + ETag。
+ */
+export const appsPath = (source?: string): string =>
+  source ? `/api/apps?source=${encodeURIComponent(source)}` : '/api/apps';
+
+export const fetchApps = async (source?: string): Promise<AppsResponse> => {
+  const response = await apiFetch(apiUrl(appsPath(source)));
   if (!response.ok) {
     throw new Error(`Failed to fetch apps: ${response.statusText}`);
   }
@@ -551,6 +572,9 @@ interface SSEStreamState {
   lastId: string | null;
   /** 最后一条事件里的进度：断流推 reconnecting 时沿用，避免进度条被打回 0。 */
   lastProgress: number | null;
+  /** 0.6.616（B1）：遇到的「同应用已有操作」id（busy 事件的 existing_op）。
+   *  非空表示本次提交被拒、应切到该操作继续跟随，而不是按失败结算。 */
+  switchOp?: string | null;
   terminal: { kind: 'done' } | { kind: 'error'; err: Error } | null;
 }
 
@@ -584,9 +608,19 @@ async function consumeSSE(response: Response, onEvent: SSECallback, st: SSEStrea
     }
     pendingData = '';
     if (parsed == null) return;
-    const ev = parsed as { step?: string; error?: string; id?: string; progress?: number };
+    const ev = parsed as { step?: string; error?: string; id?: string; progress?: number; busy?: boolean; existing_op?: string };
     if (typeof ev.id === 'string' && ev.id) st.lastId = ev.id;
     if (typeof ev.progress === 'number' && Number.isFinite(ev.progress)) st.lastProgress = ev.progress;
+    // 0.6.616（B1）：busy=true + existing_op = 「同一应用已有操作在跑」，本次提交
+    // 被拒——这**不是失败**，不能当 error 终态结算。回调照常收到这条事件（App
+    // 据此提示「已切换到该进度」并把进度层指到该操作），随后由 streamSSE 跟随
+    // existing_op。existing_op 缺失时保持原语义（按普通 error 处理）。
+    const switchOp = typeof ev.existing_op === 'string' ? ev.existing_op : '';
+    if (ev.busy === true && switchOp) {
+      st.switchOp = switchOp;
+      onEvent(parsed as UpdateProgress);
+      return;
+    }
     onEvent(parsed as UpdateProgress);
     if (ev.step === 'done') {
       st.terminal = { kind: 'done' };
@@ -850,13 +884,32 @@ function streamSSE(url: string, onEvent: SSECallback, opCtx?: OpStreamContext): 
     // 0.6.261：终态事件（done/error）= 操作结束，promise 立即结算——
     // 面板网关（nginx→unix socket）在上游关闭后可能继续持有下游连接，
     // 只等流 EOF 会让 UI 永远卡在「安装中…」蓝条（已安装状态永不翻转）。
-    const st: SSEStreamState = { lastId: null, lastProgress: null, terminal: null };
+    const st: SSEStreamState = { lastId: null, lastProgress: null, switchOp: null, terminal: null };
     let readErr: unknown = null;
     try {
       await consumeSSE(response, onEvent, st);
     } catch (e) {
       if (isAbort(e)) throw e;
       readErr = e;
+    }
+
+    // 0.6.616（B1）：本次提交被「同应用已有操作」拒绝（busy 事件）→ 切到那条
+    // 操作继续跟随：复用断流续传的 GET /api/operations/{id}/events 与终态轮询，
+    // 进度画在发起卡上，终态由该操作给出；promise 因此到真正结束才结算，
+    // 调用方的 finally/loadApps 也就落在正确时刻。
+    if (!st.terminal && st.switchOp) {
+      const target = st.switchOp;
+      st.lastId = target;
+      let followed = false;
+      try {
+        followed = await followOperationStream(target, onEvent, st, controller.signal);
+      } catch (e) {
+        if (isAbort(e)) throw e;
+      }
+      if (!st.terminal) await pollOperationUntilTerminal(target, onEvent, st, controller.signal);
+      if (!st.terminal) {
+        throw backgroundError(target, followed ? '切换到的操作仍无终态' : '切换到的操作已过期');
+      }
     }
 
     // 读流中断：有操作上下文（或已知 opID）才续传。审计 E4：/api/apps/reload、
@@ -941,9 +994,9 @@ export interface WizardItem {
   rules?: { required?: boolean; message?: string; min?: number }[];
 }
 
-export const fetchWizard = async (appname: string): Promise<AppWizard> => {
-  const r = await apiFetch(apiUrl(`/api/apps/${appname}/wizard`));
-  if (!r.ok) return { appname, has_wizard: false };
+export const fetchWizard = async (key: string): Promise<AppWizard> => {
+  const r = await apiFetch(apiUrl(`/api/apps/${encodeURIComponent(key)}/wizard`));
+  if (!r.ok) return { appname: key, has_wizard: false };
   return r.json();
 };
 
@@ -953,18 +1006,18 @@ export interface PanelInstallParams {
   deps?: { appName: string; action: 'install' | 'skip' }[];
 }
 
-export const installApp = (appname: string, onEvent: SSECallback, wizard?: WizardParam[], panel?: PanelInstallParams): SSEHandle => {
+export const installApp = (key: string, onEvent: SSECallback, wizard?: WizardParam[], panel?: PanelInstallParams): SSEHandle => {
   const params = new URLSearchParams();
   if (wizard && wizard.length) params.set('wizard', JSON.stringify(wizard));
   if (panel) params.set('panel', JSON.stringify(panel));
   const qs = params.toString() ? `?${params.toString()}` : '';
-  return streamSSE(apiUrl(`/api/apps/${appname}/install${qs}`), onEvent, { kind: 'install', target: appname });
+  return streamSSE(apiUrl(`/api/apps/${encodeURIComponent(key)}/install${qs}`), onEvent, { kind: 'install', target: key });
 };
 
 // 0.6.321r6 方案2：仅下载+暂存 FPK（SSE 进度）——「先下载、后弹安装向导」的下载阶段；
 // 完成后 GET /wizard 因包已落缓存而毫秒级返回。
-export const stageApp = (appname: string, onEvent: SSECallback): SSEHandle =>
-  streamSSE(apiUrl(`/api/apps/${appname}/stage`), onEvent, { kind: 'stage', target: appname });
+export const stageApp = (key: string, onEvent: SSECallback): SSEHandle =>
+  streamSSE(apiUrl(`/api/apps/${encodeURIComponent(key)}/stage`), onEvent, { kind: 'stage', target: key });
 
 /** 0.6.524（用户令）：KSpeeder 安装包信息改为读远端清单 lists/kspeeder.txt。 */
 export interface KspeederLatest {
@@ -987,8 +1040,10 @@ export const installKspeeder = (onEvent: SSECallback): SSEHandle =>
   streamSSE(apiUrl('/api/kspeeder/install'), onEvent);
 
 /** 「下载 fpk」：后端按镜像链下载 FPK 到本地缓存，并登记进面板官方下载通道（SSE 进度）。 */
-export const downloadFpk = (appname: string, onEvent: SSECallback): SSEHandle =>
-  streamSSE(apiUrl(`/api/apps/${appname}/download-task`), onEvent);
+/** 下载 FPK 到本地缓存。key 必须是卡片 key（`appname@源名`）——传裸 appname
+ * 会按「第一个含该 appname 的源」解析，同名多源时下错包（0.6.589 修复）。 */
+export const downloadFpk = (key: string, onEvent: SSECallback): SSEHandle =>
+  streamSSE(apiUrl(`/api/apps/${key}/download-task`), onEvent);
 
 /** 官方应用详情页 + 依赖弹窗数据（面板实时状态 + 商店目录同名条目）。 */
 export interface PanelDep {
@@ -1078,7 +1133,7 @@ export const fetchInstalledDetail = async (appname: string): Promise<PanelDetail
  *  首次调用会以 error 事件 + detail.wizard_required 返回；前端弹窗收集后
  *  带 wizard 参数重入本函数（后端 panelInstallSSE 早已解析 ?wizard=）。 */
 export const updateApp = (
-  appname: string,
+  key: string,
   onEvent: SSECallback,
   wizard?: WizardParam[],
   // stopDeps：用户已在「依赖占用」弹窗确认「停用并重试」。停用与恢复都由
@@ -1089,14 +1144,26 @@ export const updateApp = (
   if (wizard && wizard.length) params.set('wizard', JSON.stringify(wizard));
   if (stopDeps) params.set('stop_deps', '1');
   const qs = params.toString() ? `?${params.toString()}` : '';
-  return streamSSE(apiUrl(`/api/apps/${appname}/update${qs}`), onEvent, { kind: 'update', target: appname });
+  return streamSSE(apiUrl(`/api/apps/${encodeURIComponent(key)}/update${qs}`), onEvent, { kind: 'update', target: key });
 };
 
-export const uninstallApp = (appname: string, onEvent: SSECallback): SSEHandle => {
-  return streamSSE(apiUrl(`/api/apps/${appname}/uninstall`), onEvent, { kind: 'uninstall', target: appname });
+/** 卸载应用。deleteData=true = 连应用数据目录（@appdata/<appname>）一并删除；
+ *  缺省 false = 保留数据（0.6.615 用户令：由卸载弹窗二选一决定）。 */
+export const uninstallApp = (key: string, onEvent: SSECallback, deleteData = false): SSEHandle => {
+  const qs = deleteData ? '?delete_data=1' : '';
+  return streamSSE(apiUrl(`/api/apps/${encodeURIComponent(key)}/uninstall${qs}`), onEvent, { kind: 'uninstall', target: key });
 };
 
 // 启动 / 停用已安装应用（与 fnOS 应用中心同步）
+/** 0.6.587：真取消（后端取消 op ctx；此前「取消」只断 SSE，后台继续跑）。 */
+export const cancelOp = async (id: string): Promise<void> => {
+  const r = await apiFetch(apiUrl(`/api/ops/${encodeURIComponent(id)}/cancel`), { method: 'POST' });
+  if (!r.ok) {
+    const b = await r.json().catch(() => null);
+    throw new Error(b?.error || `取消失败 (${r.status})`);
+  }
+};
+
 export const controlApp = async (appname: string, action: 'start' | 'stop'): Promise<void> => {
   const response = await apiFetch(apiUrl(`/api/apps/${encodeURIComponent(appname)}/${action}`), { method: 'POST' });
   if (!response.ok) {
@@ -1138,6 +1205,8 @@ export interface Settings {
   custom_github_mirrors?: string[];
   custom_docker_mirrors?: string[];
   install_volume: number;
+  // 0.6.613：安装后自动启动（默认 true；false = 装完保持停止）
+  install_auto_start: boolean;
   volume_options?: VolumeOption[];
   // 内置源列表自动同步（空/缺省 = 内置默认列表地址）
   source_list_url?: string;
@@ -1155,6 +1224,9 @@ export interface Settings {
   official_scope_mode?: OfficialScopeMode;
   // FPK 下载目录 + 应用源自动监测（缺省 = 目录默认 / 监测开启）
   download_dir?: string;
+  // 0.6.617（FnDepot#27）：下载目录可写性（false = 设置页红字；安装会自动回退）
+  download_dir_writable?: boolean;
+  download_dir_error?: string;
   source_auto_care_disabled?: boolean;
   // 自动更新应用（周期检查发现更新时后台自动安装，无需打开应用）
   auto_update?: boolean;
@@ -1630,6 +1702,41 @@ export const effectiveMaintainer = (app: AppInfo): string =>
   app.maintainer || (app.source === 'fnos-apps' ? 'conversun' : '');
 
 /**
+ * 角色徽章归并（0.6.606）：源 / 开发者 / 发布者三者显示名相同（忽略大小写与首尾空格）
+ * 时只渲染一枚徽章，图标按 source → author → distributor 顺序前置，名称只出现一次。
+ * 三者的点击动作都是同一个文本筛选（App.tsx applyTextFilter），合并无功能损失。
+ */
+export type AppRoleKind = 'source' | 'author' | 'distributor';
+export interface AppRoleBadge {
+  name: string;
+  roles: AppRoleKind[];
+}
+export const appRoleBadges = (app: AppInfo): AppRoleBadge[] => {
+  const items: { kind: AppRoleKind; name: string }[] = [];
+  const src = sourceLabel(app).trim();
+  const author = effectiveMaintainer(app).trim();
+  const dist = (app.distributor || '').trim();
+  if (src) items.push({ kind: 'source', name: src });
+  if (author) items.push({ kind: 'author', name: author });
+  if (dist) items.push({ kind: 'distributor', name: dist });
+  const groups: AppRoleBadge[] = [];
+  for (const it of items) {
+    const key = it.name.toLowerCase();
+    const hit = groups.find(g => g.name.toLowerCase() === key);
+    if (hit) {
+      if (!hit.roles.includes(it.kind)) hit.roles.push(it.kind);
+    } else {
+      groups.push({ name: it.name, roles: [it.kind] });
+    }
+  }
+  return groups;
+};
+
+/** 合并徽章的 title 文案：按包含的角色拼「源 / 开发者 / 发布者」。 */
+export const appRoleLabel = (roles: AppRoleKind[]): string =>
+  roles.map(r => (r === 'source' ? '源' : r === 'author' ? '开发者' : '发布者')).join(' / ');
+
+/**
  * 把可能混有 HTML 片段的描述文本转成纯文本（列表卡/行列表按纯文本渲染）。
  * 部分官方应用 desc 里带 <h1>/<p>/<strong> 等标签，直接插会露出标签；
  * 去标签 + 解码常见实体 + 折叠空白。
@@ -1716,6 +1823,39 @@ export const uploadFpkDownload = async (file: File): Promise<{ name: string; siz
 export const installFpkDownload = (name: string, onEvent: SSECallback, wizard?: WizardParam[]): SSEHandle => {
   const qs = wizard?.length ? `?wizard=${encodeURIComponent(JSON.stringify(wizard))}` : '';
   return streamSSE(apiUrl(`/api/fpk-downloads/${encodeURIComponent(name)}/install${qs}`), onEvent);
+};
+
+/** 0.6.614 B1：按服务端路径安装本地 FPK（文件管理器双击 .fpk 入口）。
+ *  后端只接受管理员 + 存储卷内的常规 .fpk 文件。 */
+export const installFpkPath = (path: string, onEvent: SSECallback): SSEHandle => {
+  return streamSSE(apiUrl(`/api/fpk-downloads/install-path?path=${encodeURIComponent(path)}`), onEvent);
+};
+
+/** 0.6.651：本地/缓存 FPK 安装前的签名预检（对齐平台的 packageVerification）。
+ *  ok=false 表示拿不到核验结果（网络/暂存失败），调用方按「无法校验」提示。
+ *  requires_confirmation=true 时必须让用户确认后再安装。 */
+export interface FpkSignatureInfo {
+  ok: boolean;
+  app_name?: string;
+  version?: string;
+  status?: string;
+  reason?: string;
+  requires_confirmation?: boolean;
+  error?: string;
+}
+
+export const checkFpkSignature = async (target: { path?: string; name?: string }): Promise<FpkSignatureInfo> => {
+  try {
+    const response = await apiFetch(apiUrl('/api/fpk-downloads/signature'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(target),
+    });
+    if (!response.ok) return { ok: false, error: `签名预检失败（HTTP ${response.status}）` };
+    return (await response.json()) as FpkSignatureInfo;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 };
 
 /** Install wizard definition for a downloaded FPK (same shape as app source wizards). */
@@ -1863,7 +2003,7 @@ export interface UpdateSettingsResult {
   probe_interval_fallback?: Record<string, number>;
 }
 
-export const updateSettings = async (settings: { check_interval_hours?: number; mirror?: string; mirror_include_direct?: boolean; docker_mirror?: string; custom_github_mirror?: string; custom_docker_mirror?: string; custom_github_mirrors?: string[]; custom_docker_mirrors?: string[]; install_volume?: number; source_list_url?: string; source_list_disabled?: boolean; source_list_allow_private?: boolean; github_token?: string; official_session_encrypt?: boolean; official_scope_mode?: OfficialScopeMode; download_dir?: string; source_auto_care_disabled?: boolean; auto_update?: boolean; auto_correct?: boolean; catalog_language?: string; update_policy?: string; dedup_policy?: string; auto_update_dep_policy?: string; auto_update_dep_allow?: string[]; auto_update_window_start?: string; auto_update_window_end?: string; backup_dir?: string | null; backup_auto?: boolean; backup_interval_days?: number; cache_clean_days?: number; cache_clean_every_days?: number; log_lines?: number; gh_probe_hours?: number; gh_probe_minutes?: number; dk_probe_hours?: number; dk_probe_minutes?: number; proxy_enabled?: boolean; proxy_url?: string; dock_order?: string[]; settings_tab_order?: string[] }): Promise<UpdateSettingsResult> => {
+export const updateSettings = async (settings: { check_interval_hours?: number; mirror?: string; mirror_include_direct?: boolean; docker_mirror?: string; custom_github_mirror?: string; custom_docker_mirror?: string; custom_github_mirrors?: string[]; custom_docker_mirrors?: string[]; install_volume?: number; install_auto_start?: boolean; source_list_url?: string; source_list_disabled?: boolean; source_list_allow_private?: boolean; github_token?: string; official_session_encrypt?: boolean; official_scope_mode?: OfficialScopeMode; download_dir?: string; source_auto_care_disabled?: boolean; auto_update?: boolean; auto_correct?: boolean; catalog_language?: string; update_policy?: string; dedup_policy?: string; auto_update_dep_policy?: string; auto_update_dep_allow?: string[]; auto_update_window_start?: string; auto_update_window_end?: string; backup_dir?: string | null; backup_auto?: boolean; backup_interval_days?: number; cache_clean_days?: number; cache_clean_every_days?: number; log_lines?: number; gh_probe_hours?: number; gh_probe_minutes?: number; dk_probe_hours?: number; dk_probe_minutes?: number; proxy_enabled?: boolean; proxy_url?: string; dock_order?: string[]; settings_tab_order?: string[] }): Promise<UpdateSettingsResult> => {
   const response = await apiFetch(apiUrl('/api/settings'), {
     method: 'PUT',
     headers: {
@@ -2495,16 +2635,21 @@ export interface DiagnosticReport {
   app_type?: string;
   failed_step: string;
   error_message: string;
+  error_code?: number;
   log_tail: string;
   log_truncated: boolean;
   store_version: string;
   platform: string;
+  fnos_version?: string;
+  kernel?: string;
   timestamp: string;
 }
 
 export interface DiagnosticResponse {
   report: DiagnosticReport;
   issue_url: string;
+  /** 0.6.617：失败弹窗「打开应用中心」用（后端解析的面板基址 + /app-center） */
+  app_center_url?: string;
 }
 
 export async function fetchDiagnostic(app: string, step: string, errorMsg: string): Promise<DiagnosticResponse> {

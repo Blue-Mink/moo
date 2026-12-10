@@ -58,6 +58,10 @@ const (
 	// （见 autoUpdateSkipTTLChannel / markAutoUpdateSkip）；卸载重装成 Moo 版本
 	// 后自然失效，同版本换包（sha 变）也会立即重探。
 	autoUpdateSkipReasonChannel = "channel"
+	// autoUpdateSkipReasonUninstallWizard 平台在**卸载向导**（升级时弹旧包的
+	// 保留/删除数据选择）上拒绝无人值守升级（0.6.612 实测奇数：10392）。
+	// 与 wizard（安装向导缺必填项）分开记：动作指引不同——这个只能去应用中心。
+	autoUpdateSkipReasonUninstallWizard = "uninstall-wizard"
 
 	// 文件从 0.6.543 的 auto_update_wizard_skip.json 改名而来：现在也存
 	// blocked 判定，旧名字会误导。读取时自动迁移（写新→删旧）。
@@ -176,6 +180,7 @@ func autoUpdateSkipHitAny(skips map[string]autoUpdateSkipEntry, app, version, sh
 	return autoUpdateSkipHit(skips, app, version, sha, autoUpdateSkipReasonWizard) ||
 		autoUpdateSkipHit(skips, app, version, sha, autoUpdateSkipReasonBlocked) ||
 		autoUpdateSkipHit(skips, app, version, sha, autoUpdateSkipReasonUnknown) ||
+		autoUpdateSkipHit(skips, app, version, sha, autoUpdateSkipReasonUninstallWizard) ||
 		autoUpdateSkipHit(skips, app, version, sha, autoUpdateSkipReasonChannel)
 }
 
@@ -251,6 +256,9 @@ func (s *Server) markAutoUpdateSkip(app, version, sha, reason string, missing []
 		ttl = autoUpdateSkipTTLUnknown
 	case autoUpdateSkipReasonChannel:
 		ttl = autoUpdateSkipTTLChannel
+	case autoUpdateSkipReasonUninstallWizard:
+		// 与 wizard 同档：卸载向导要人确认，短时间内不会自己变好。
+		ttl = autoUpdateSkipTTLWizard
 	}
 	now := time.Now()
 	m := s.autoUpdateSkips()

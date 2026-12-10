@@ -336,12 +336,19 @@ type Settings struct {
 	CustomGitHubMirror  string                `json:"custom_github_mirror,omitempty"`
 	CustomDockerMirror  string                `json:"custom_docker_mirror,omitempty"`
 	// 0.6.521：多条自定义加速源（设置页一次添加多个）。单值字段=第一条。
-	CustomGitHubMirrors []string       `json:"custom_github_mirrors,omitempty"`
-	CustomDockerMirrors []string       `json:"custom_docker_mirrors,omitempty"`
-	InstallVolume       int            `json:"install_volume"`
-	VolumeOptions       []VolumeOption `json:"volume_options,omitempty"`
-	DownloadDir         string         `json:"download_dir,omitempty"`
-	AutoUpdate          bool           `json:"auto_update"`
+	CustomGitHubMirrors []string `json:"custom_github_mirrors,omitempty"`
+	CustomDockerMirrors []string `json:"custom_docker_mirrors,omitempty"`
+	InstallVolume       int      `json:"install_volume"`
+	// 0.6.613：安装后自动启动（默认 true）。不带 omitempty：false 也要透出。
+	InstallAutoStart bool           `json:"install_auto_start"`
+	VolumeOptions    []VolumeOption `json:"volume_options,omitempty"`
+	DownloadDir      string         `json:"download_dir,omitempty"`
+	// 0.6.617（FnDepot#27）：下载目录可写性。false 时前端红字提示，
+	// 安装会自动回退到数据目录（见 pipeline.resolveDownloadDir）。
+	// 不带 omitempty：false 也要透出。
+	DownloadDirWritable bool   `json:"download_dir_writable"`
+	DownloadDirError    string `json:"download_dir_error,omitempty"`
+	AutoUpdate          bool   `json:"auto_update"`
 	// 0.6.548：自动更新「依赖占用」策略 / 允许自动停用的应用 / 免打扰时段。
 	// 不带 omitempty：前端据此渲染三态胶囊与时段（skip、00:00-23:59 都是合法值，
 	// omitempty 会把默认值吞成 undefined）。

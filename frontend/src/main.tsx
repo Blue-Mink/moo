@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ThemeProvider } from 'next-themes'
 import './index.css'
+import { installIOSKeyboardAssist } from './lib/iosKeyboard'
 import App from './App.tsx'
 
 // 图标 Service Worker：仅在安全上下文（https/localhost）可注册。
@@ -16,6 +17,9 @@ if ('serviceWorker' in navigator && isSecureContext()) {
     navigator.serviceWorker.register('sw.js').catch(() => {})
   })
 }
+
+// 0.6.650：iOS 键盘弹出时的输入框定位校正（桌面/Android 内部直接 return）
+installIOSKeyboardAssist()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

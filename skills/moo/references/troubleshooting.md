@@ -86,3 +86,30 @@ or manually: `GET /api/version`, `GET /api/daemon/status`, `GET /api/operations`
 | Notify dispatch results | `config.json` `notify_log` (also via `GET /api/notify-log`) |
 
 Grep pattern for a deploy session: `grep -a "科学加速\|proxy\|sync\|race" moo.log | tail -50` (adjust to your locale).
+
+## 11. Runtime Profiling (pprof) — Off by Default
+
+Since the 2026-11-28 hardening batch (P1) Moo **does not listen** on the pprof
+port unless you explicitly enable it. Two switches, env wins:
+
+1. env `MOO_PPROF_PORT=<port>` (`0` / `off` forces off) — dev / manual runs.
+2. marker file `<data dir>/pprof.enable` — the fnOS way, because appcenter
+   starts the daemon with a fixed env list. Empty file = 38101, or write a port.
+
+```bash
+# enable (fnOS, root); data dir is /vol1/@appdata/moo on a normal install
+echo 38101 > /vol1/@appdata/moo/pprof.enable
+appcenter-cli stop moo && appcenter-cli start moo
+grep -a '\[pprof\]' /vol1/@appdata/moo/moo.log | tail -3   # "性能端点就绪"
+
+go tool pprof http://127.0.0.1:38101/debug/pprof/heap      # collect from a shell
+curl -s http://127.0.0.1:38101/debug/pprof/cmdline
+
+# disable right after collecting
+rm -f /vol1/@appdata/moo/pprof.enable
+appcenter-cli stop moo && appcenter-cli start moo
+```
+
+Always bound to `127.0.0.1`. Never publish it with docker `-p`, frp or nginx:
+there is **no authentication**, and loopback is not a security boundary (any
+local UID or host-network container can read goroutine stacks / heap samples).

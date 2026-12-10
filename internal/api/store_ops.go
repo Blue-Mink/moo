@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -245,7 +246,8 @@ func (s *Server) appInstallSSE(w http.ResponseWriter, r *http.Request) {
 // 下载段 5→35 → 5→90；缓存复用 → 95；暂存段 8→9.2 → 90→100。
 func (s *Server) appStageSSE(w http.ResponseWriter, r *http.Request) {
 	if s.isOfficialKey(r.PathValue("key")) {
-		writeErr(w, http.StatusNotImplemented, errors.New("官方云通道无需独立下载阶段"))
+		// 0.6.595：官方应用同样「先下载（进度可见、可取消）→ 再弹安装确认」。
+		s.officialStageSSE(w, r)
 		return
 	}
 	srcName, a, err := s.resolveKey(r.PathValue("key"))
@@ -273,6 +275,47 @@ func (s *Server) appStageSSE(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err := s.Pipe.StageOnly(ctx, srcName, a.Name, remap)
 		return err
+	})
+}
+
+// officialStageSSE POST /api/apps/{key}/stage 的官方分支（0.6.595）。
+//
+// 背景（用户 2026-11-30）：「飞牛官方的应用安装流程和社区应用的不一样 社区先走下载
+// 再弹向导页面 飞牛官方先弹向导再走下载安装 这个也要修」。社区通道 0.6.321r6 起就是
+// 「先下载（进度可见、可取消）→ 下载完再弹向导」，官方通道却仍是「先弹卷/依赖确认
+// → 后端静默下载（最长 12 分钟）」——用户点完确认看不到任何进展，也没有取消入口。
+//
+// 本函数把官方下载拆成独立的 stage 操作：走 app-center daemon 的 cloud 下载通道
+// （platform.DownloadCloud，与应用中心「下载」按钮同一路径），进度量程与社区 stage
+// 对齐（5→90，社区是 5→90），下载完成后前端再拉 panel-detail 弹确认框。
+//
+// 已知限制：取消 SSE 只是断开前端监听，daemon 侧的下载任务**不会**被取消
+// （平台没有暴露「取消下载任务」的 RPC）。包最终仍会落到应用中心下载目录，
+// 下次安装/取向导直接复用（panelWizard 的快路径），不会重复下载。
+func (s *Server) officialStageSSE(w http.ResponseWriter, r *http.Request) {
+	ai, ok := s.catalogByKey(r.PathValue("key"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, errors.New("官方目录里没有该应用（请点「立即检查」后重试）"))
+		return
+	}
+	pa, err := s.panelApp(ai.AppName)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	f := sseStart(w)
+	s.sseRunOp(r, w, f, "stage", ai.AppName, func(ctx context.Context, progress func(string, float64)) error {
+		_, err := platform.DownloadCloud(ctx, ai.AppName, pa.SourceID, pa.Version, s.panelDefaultVolume(), func(pct float64) {
+			// daemon 的进度只在「运行中」上报（0~100）→ 重映射到总进度 5~90。
+			progress(fmt.Sprintf("下载官方安装包… %d%%", int(pct)), 5+pct*85/100)
+		})
+		if err != nil {
+			return err
+		}
+		// 收尾一条 90%：daemon 成功时不再上报进度，否则进度条会停在最后一次
+		// 采样值（如 47%）就跳 done，观感上像「没下完」。
+		progress("官方安装包已下载完成，等待安装确认…", 90)
+		return nil
 	})
 }
 
@@ -392,13 +435,37 @@ func (s *Server) appUpdateSSE(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// appUninstallSSE POST /api/apps/{key}/uninstall。
+// appUninstallSSE POST /api/apps/{key}/uninstall?delete_data=1。
+//
+// 0.6.615（用户令）：卸载在前端弹窗里二选一 —— 保留数据（默认）/ 删除数据。
+// 平台卸载向导的 wizard_delete_data 由 platform.Uninstall 按 deleteData 组装，
+// 这里只负责把用户的选择如实透传，不替用户做决定。
 func (s *Server) appUninstallSSE(w http.ResponseWriter, r *http.Request) {
 	appName := s.daemonAppNameFor(r.Context(), r.PathValue("key"))
+	del, err := uninstallDeleteData(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	f := sseStart(w)
 	s.sseRunOp(r, w, f, "uninstall", appName, func(ctx context.Context, progress func(string, float64)) error {
-		return s.Pipe.Uninstall(ctx, appName, false, progress)
+		return s.Pipe.Uninstall(ctx, appName, del, progress)
 	})
+}
+
+// uninstallDeleteData 解析 ?delete_data= 的取值。
+// 缺省（空）= false（保留数据）；只接受 strconv.ParseBool 认的写法（1/0/true/false 等）。
+// 拼错的值一律 400：宁可让用户重选，也不能把「2」「yes」猜成删除或保留。
+func uninstallDeleteData(r *http.Request) (bool, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("delete_data"))
+	if raw == "" {
+		return false, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("delete_data 只接受 1/0/true/false，收到 %q", raw)
+	}
+	return v, nil
 }
 
 // appDownloadTaskSSE POST /api/apps/{key}/download-task：FPK 应用后台下载到缓存目录；
@@ -489,6 +556,8 @@ func (s *Server) appDownloadTaskSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := sseStart(w)
+	// 0.6.589：先落来源侧车，供「已下载 FPK」列表显示真实来源
+	writeDownloadMeta(filepath.Join(s.Tasks.DownloadDir(), fileName), a.Name, a.Source)
 	t, err := s.Tasks.Start(a.Source, a.Name, s.FpkCandidates(a), fileName, sizeBytes, a.Sha256)
 	if err != nil {
 		sseSend(w, f, map[string]any{"step": "error", "error": err.Error()})
@@ -517,6 +586,7 @@ func (s *Server) copyOfficialFpk(appName, version, srcPath string, progress func
 		if err := repackTpkDirToFpk(srcPath, dst); err != nil {
 			return fmt.Errorf("官方 TPK 包重打包失败: %w", err)
 		}
+		writeDownloadMeta(dst, appName, OfficialSourceID)
 		progress(fmt.Sprintf("已存入 FPK 下载目录: %s", name), 100)
 		return nil
 	}
@@ -532,6 +602,7 @@ func (s *Server) copyOfficialFpk(appName, version, srcPath string, progress func
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		return fmt.Errorf("保存安装包失败: %w", err)
 	}
+	writeDownloadMeta(dst, appName, OfficialSourceID)
 	progress(fmt.Sprintf("已存入 FPK 下载目录: %s", name), 100)
 	return nil
 }
@@ -1574,8 +1645,27 @@ func (s *Server) serveReadmeURL(w http.ResponseWriter, r *http.Request, rawURL s
 	cacheKey := "readme2|" + rawURL
 	base := normalizeReadmeURL(rawURL)
 	st := s.readmeStore()
-	if body, ct, ok := st.Get(cacheKey); ok && !looksLikeWebPage(body) {
-		serveReadme(w, body, ct, base)
+	if body, ct, ok, stale := st.GetMeta(cacheKey); ok && !looksLikeWebPage(body) {
+		// 0.6.580 软过期（stale-while-revalidate）：**绝不阻塞**——本次照旧秒出
+		// 旧内容，后台重验（single-flight、并发 ≤ readmeRevalSem、失败退避
+		// readmeRevalGap）。响应带 X-Readme-Stale: 1，前端约 2.5s 后自动补刷
+		// 一次即可拿到新内容（用户感知：秒开 → 内容自己变成新的）。
+		if stale {
+			fetch := func(c context.Context) ([]byte, string, bool) {
+				b, mime, _, winner, err := s.fetchReadmeRace(c, rawURL, withMirrors)
+				if err != nil || len(b) == 0 || looksLikeWebPage(b) {
+					return nil, "", false
+				}
+				if winner != "" {
+					b = rewriteRelImages(b, readmeWinnerBase(winner))
+				}
+				return b, mime, true
+			}
+			if st.Revalidate(cacheKey, fetch) {
+				w.Header().Set("X-Readme-Stale", "1")
+			}
+		}
+		serveReadme(w, r, body, ct, base)
 		return true, false
 	}
 	if st.IsNegative(cacheKey) {
@@ -1592,11 +1682,12 @@ func (s *Server) serveReadmeURL(w http.ResponseWriter, r *http.Request, rawURL s
 			body = rewriteRelImages(body, readmeWinnerBase(winner))
 		}
 		st.Put(cacheKey, body, mime)
-		serveReadme(w, body, mime, base)
+		serveReadme(w, r, body, mime, base)
 		return true, false
 	}
 	if body, ct, ok := st.Get(cacheKey); ok && !looksLikeWebPage(body) {
-		serveReadme(w, body, ct, base)
+		// 竞速失败回退旧缓存：保持 Get（不做软过期重验，避免失败路径再排队）。
+		serveReadme(w, r, body, ct, base)
 		return true, false
 	}
 	if isDead {
@@ -1973,11 +2064,36 @@ func servePreview(w http.ResponseWriter, body []byte, ct string) {
 
 // serveReadme 统一 README 响应：serve 时按 README 所在目录把相对路径
 // 图片补成绝对直链（幂等——已是绝对的不再匹配；github 系补全后前端
-// 自动改走 readme-img 代理）+ 1h 浏览器缓存。
-func serveReadme(w http.ResponseWriter, body []byte, ct string, readmeBase string) {
+// 自动改走 readme-img 代理）+ ETag 协商缓存。
+//
+// 0.6.580：浏览器缓存 1h → 5min（max-age=300）+ 强 ETag（正文 sha1）。
+// 「README 已更新、详情页还是旧缓存」的主因是浏览器 1h 不回源叠加服务端
+// 7 天不校验；现在 5min 后浏览器必回源，服务端软过期（1h）后台重验，
+// 未变时回 304 省流量。
+func serveReadme(w http.ResponseWriter, r *http.Request, body []byte, ct string, readmeBase string) {
 	body = rewriteRelImages(body, readmeBase)
+	sum := sha1.Sum(body)
+	etag := `W/"` + hex.EncodeToString(sum[:]) + `"`
 	w.Header().Set("Content-Type", normalizeReadmeCT(ct))
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("ETag", etag)
+	// If-None-Match 命中（含弱比较 / 多值 / "*"）→ 304 不写正文。
+	if r != nil {
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
+			hit := false
+			for _, part := range strings.Split(inm, ",") {
+				p := strings.TrimSpace(part)
+				if p == "*" || p == etag || strings.TrimPrefix(p, "W/") == strings.TrimPrefix(etag, "W/") {
+					hit = true
+					break
+				}
+			}
+			if hit {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+	}
 	_, _ = w.Write(body)
 }
 
@@ -3153,6 +3269,7 @@ func (s *Server) appDiagnostic(w http.ResponseWriter, r *http.Request) {
 		arch = "ARM"
 	}
 	lines, truncated := diagnosticLogTail(appname, 2000, 50, 8000)
+	fnosVersion, kernel := diagnosticSystemVersions()
 
 	report := map[string]any{
 		"app":           appname,
@@ -3162,16 +3279,63 @@ func (s *Server) appDiagnostic(w http.ResponseWriter, r *http.Request) {
 		"app_type":      appType,
 		"failed_step":   step,
 		"error_message": errMsg,
+		"error_code":    diagnosticErrorCode(errMsg),
 		"log_tail":      strings.Join(lines, "\n"),
 		"log_truncated": truncated,
 		"store_version": s.Version,
 		"platform":      "fnos",
+		"fnos_version":  fnosVersion,
+		"kernel":        kernel,
 		"timestamp":     time.Now().Format(time.RFC3339),
 	}
+	// 0.6.617：失败弹窗的「打开应用中心」入口。后端解析本机面板基址；
+	// 回环地址（127.0.0.1/localhost）由前端换成当前 origin——用户浏览器
+	// 未必能访问 Moo 进程视角的回环地址。
+	appCenterURL := ""
+	baseURL := ""
+	if cfg := s.cfg(); cfg != nil {
+		baseURL = cfg.PanelBaseURL
+	}
+	if base := strings.TrimSpace(panel.ResolveBaseCached(baseURL).URL); base != "" {
+		appCenterURL = strings.TrimRight(base, "/") + "/app-center"
+	}
+	// 0.6.610：上报落到 Moo 自己的仓库。此前默认指向 FnDepot（应用源索引仓），
+	// 安装/升级失败属于 Moo 的链路，报到索仓会绕一圈才回到我们这里。
 	writeJSON(w, map[string]any{
-		"report":    report,
-		"issue_url": "https://github.com/Blue-Mink/FnDepot/issues/new",
+		"report":         report,
+		"issue_url":      "https://github.com/Blue-Mink/moo/issues/new",
+		"app_center_url": appCenterURL,
 	})
+}
+
+// diagnosticSystemVersions 读取 fnOS 版本与内核（只读；读不到给空串，不影响上报）。
+func diagnosticSystemVersions() (fnos, kernel string) {
+	if b, err := os.ReadFile("/usr/trim/etc/version"); err == nil {
+		fnos = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
+		kernel = strings.TrimSpace(string(b))
+	}
+	return fnos, kernel
+}
+
+// diagnosticKnownCodes 是 Moo 会翻译成中文提示的平台错误码。日志里虽然也有，
+// 但单列成字段更利于 issue 按码检索（10500 忙 / 10900 签名确认 / 10100 包缺失…）。
+var diagnosticKnownCodes = []int{10030, 10050, 10100, 10371, 10500, 10900, 16006, 19000}
+
+func diagnosticErrorCode(msg string) int {
+	for _, tok := range regexp.MustCompile(`\d{4,5}`).FindAllString(msg, -1) {
+		n, err := strconv.Atoi(tok)
+		if err != nil {
+			continue
+		}
+		for _, c := range diagnosticKnownCodes {
+			if n == c {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // diagnosticLogTail 读 Moo 日志尾部 scanLines 行，取最近 maxLines 条提及
@@ -3235,9 +3399,26 @@ func (s *Server) bumpLocalInstalls(appName string) {
 // SSE_RESUME（2026-11-21，B 方案）：首条事件改在 Ops.Start 之后发，并带上
 // "id": <opID>——移动端断流后客户端凭它 GET /api/operations/{id}/events 续传；
 // 轮询循环抽成 sseFollowOp，与续传端点共用同一套事件格式与幂等终态副作用。
-func (s *Server) sseRunOp(r *http.Request, w http.ResponseWriter, f http.Flusher, kind, target string, fn func(ctx context.Context, progress func(string, float64)) error) {
-	view, err := s.Ops.Start(kind, target, fn)
+// opCancel POST /api/ops/{id}/cancel（admin）：真取消排队中/运行中的操作（0.6.587）。
+func (s *Server) opCancel(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Ops.Cancel(r.PathValue("id"))
 	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, map[string]any{"op": v})
+}
+
+func (s *Server) sseRunOp(r *http.Request, w http.ResponseWriter, f http.Flusher, kind, target string, fn func(ctx context.Context, progress func(string, float64)) error) {
+	view, err := s.Ops.StartUnique(kind, target, fn)
+	if err != nil {
+		if errors.Is(err, operation.ErrOpBusy) {
+			// 同一应用已有长操作：用 SSE 事件告知（而不是 HTTP 409），
+			// 前端流解析不分叉，existing_op 可用于提示/跳转（0.6.616）。
+			sseSend(w, f, map[string]any{"step": "error", "busy": true, "existing_op": view.ID,
+				"error": "该应用已有操作正在进行，请等当前操作结束或先取消"})
+			return
+		}
 		sseSend(w, f, map[string]any{"step": "error", "error": err.Error()})
 		return
 	}

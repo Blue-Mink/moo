@@ -25,9 +25,13 @@ type ProgressFn func(msg string, pct float64)
 // Pipeline 聚合管道依赖。
 type Pipeline struct {
 	Src       *source.Manager
-	Staging   string       // 临时 FPK 目录（{dataDir}/staging）
-	Downloads string       // 已下载 FPK 目录（{dataDir}/downloads）
-	Engine    *task.Engine // 统一下载引擎（aria2 多连接 + 镜像候选 + 续传）
+	Staging   string // 临时 FPK 目录（{dataDir}/staging）
+	Downloads string // 已下载 FPK 目录（{dataDir}/downloads）
+	// FallbackDownloads 兜底下载目录（0.6.617）：用户配置的下载目录可能因
+	// 卷未挂载/权限变更而不可写；此时自动回退到这里，并把原因报到进度里，
+	// 不再让用户只看到「全部候选失败」。
+	FallbackDownloads string
+	Engine            *task.Engine // 统一下载引擎（aria2 多连接 + 镜像候选 + 续传）
 	// FPKCandidates 生成 GitHub FPK 候选 URL 顺序（可选；nil = 仅直连）
 	FPKCandidates func(app *source.App) []string
 	// InstallVolumeFn 返回设置「应用安装位置」配置的用户卷（>0=指定；
@@ -35,6 +39,9 @@ type Pipeline struct {
 	// 0.6.325：由 api 层注入，pipeline 不反向依赖 config/api。
 	// 只作用于新装；升级沿用应用当前所在卷（UpgradeFpk 内部逻辑）。
 	InstallVolumeFn func() int
+	// StartAfterInstallFn 返回设置「安装后自动启动」（0.6.613）。
+	// nil = 默认 true（与官方 cloud 通道历史行为一致）。
+	StartAfterInstallFn func() bool
 	// Gate 平台通道闸门（0.6.347）：下载阶段可并行，但暂存/安装/升级/
 	// 卸载/启停必须经这道容量 1 的闸门串行（daemon 任务表只容得下一个任务）。
 	// nil = 不加锁（单测/老路径）。
@@ -69,6 +76,54 @@ func New(src *source.Manager, staging, downloads string) *Pipeline {
 func (p *Pipeline) SetDownloads(dir string) {
 	_ = os.MkdirAll(dir, 0o755)
 	p.Downloads = dir
+}
+
+// SetFallbackDownloads 设置兜底下载目录（0.6.617）。
+func (p *Pipeline) SetFallbackDownloads(dir string) { p.FallbackDownloads = dir }
+
+// dirWritable 用「建目录 + 临时文件」实测目录可写（0.6.617）。
+// 只依赖 os 权限位不够：只读挂载/配额满/父目录不可写都会在真正落盘时失败。
+func dirWritable(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("目录为空")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".moo-write-test-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
+// DirWritable 导出版本（api 设置页探测用；同一个判定口径）。
+func DirWritable(dir string) error { return dirWritable(dir) }
+
+// resolveDownloadDir 返回本次下载实际可用的目录（0.6.617）：
+// 首选 Downloads；不可写时回退 FallbackDownloads，并通过 progress 明示，
+// 两处都不可写才报错（文案带可执行建议，而不是笼统的下载失败）。
+func (p *Pipeline) resolveDownloadDir(progress ProgressFn) (string, error) {
+	primaryErr := dirWritable(p.Downloads)
+	if primaryErr == nil {
+		return p.Downloads, nil
+	}
+	fallback := strings.TrimSpace(p.FallbackDownloads)
+	if fallback != "" && fallback != p.Downloads {
+		if ferr := dirWritable(fallback); ferr == nil {
+			log.Printf("[download] 下载目录 %s 不可写（%v），本次回退 %s", p.Downloads, primaryErr, fallback)
+			if progress != nil {
+				progress(fmt.Sprintf("下载目录 %s 不可写，已临时改用 %s", p.Downloads, fallback), 3)
+			}
+			return fallback, nil
+		} else {
+			return "", fmt.Errorf("下载目录 %s 不可写（%v），兜底目录 %s 也不可写（%v）；请在设置页更换 FPK 下载目录", p.Downloads, primaryErr, fallback, ferr)
+		}
+	}
+	return "", fmt.Errorf("下载目录 %s 不可写（%v）；请在设置页更换 FPK 下载目录", p.Downloads, primaryErr)
 }
 
 // Install 从源安装（或升级）应用，向导参数自动填充，全流程阻塞至完成。
@@ -190,8 +245,21 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 		if p.InstallVolumeFn != nil {
 			vol = p.InstallVolumeFn()
 		}
+		// 0.6.613：包签名未通过时先明示（平台要求确认后才会安装）。
+		// 读取失败一律降级为无提示，绝不因提示逻辑阻断安装。
+		if st, reason, need, serr := platform.InstallSignature(ctx, staged); serr == nil && need {
+			msg := fmt.Sprintf("安装包未通过签名校验（%s）", st)
+			if reason != "" {
+				msg += "：" + reason
+			}
+			progress(msg+"，按平台要求确认后继续…", 27)
+		}
+		startAfter := true
+		if p.StartAfterInstallFn != nil {
+			startAfter = p.StartAfterInstallFn()
+		}
 		progress(fmt.Sprintf("安装 %s %s…", app.DisplayName, app.Version), 30)
-		err = platform.InstallFpk(ctx, staged, vol, params, func(f float64) {
+		err = platform.InstallFpk(ctx, staged, vol, startAfter, params, func(f float64) {
 			progress("安装中…", 30+platform.NormalizeProgress(f)*65)
 		})
 	}
@@ -199,12 +267,26 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 		// 0.6.398：平台状态机偶发误报（典型 10500「当前状态不支持该操作」），
 		// 实际安装可能已经完成——回查已装版本，达标就按成功处理，
 		// 不再把假失败弹给用户。
-		if p.installedAtLeast(ctx, staged.AppName, staged.Version, 20*time.Second) {
+		// 0.6.617（FnDepot#28）：任务记录被平台回收（ErrTaskOutcomeUnknown）时
+		// 大应用可能仍在后台跑（实测 rsync 数据 16 分钟以上），20s 回查必然
+		// 不够 → 把这类「未知」单独放宽到 90s，并持续反馈进度；仍未达标再
+		// 给「可能仍在后台、请稍后到应用中心核对、勿重复提交」的专用文案。
+		unknown := errors.Is(err, platform.ErrTaskOutcomeUnknown)
+		budget := outcomeVerifyBudget(err)
+		if unknown {
+			progress("平台任务记录已被回收，正在确认实际结果…", 96)
+		}
+		if p.installedAtLeastProgress(ctx, staged.AppName, staged.Version, budget, func() {
+			progress("仍在确认实际结果（任务可能还在后台执行）…", 96)
+		}) {
 			log.Printf("[install] %s %s 平台返回错误但已装版本已达标，按成功处理: %v",
 				staged.AppName, staged.Version, err)
 			platform.RemoveStagedPackage(staged.Path)
 			progress(fmt.Sprintf("%s完成（平台返回错误，已按实际安装结果确认）", what), 100)
 			return nil
+		}
+		if unknown {
+			return fmt.Errorf("平台任务记录已被回收，暂时无法确认%s结果（任务可能仍在后台执行）。请稍后到「应用中心」核对，确认前请勿重复提交（原始信息：%w）", what, err)
 		}
 		return err
 	}
@@ -278,6 +360,26 @@ func (p *Pipeline) StageOnly(ctx context.Context, sourceName, appName string, pr
 	})
 }
 
+// downloadPct 把下载字节进度映射到安装管线「下载段」刻度 5→35。
+//
+// 0.6.592（用户实报「下载进度百分比不精准」根因）：原式为 5+ratio*0.3，
+// 整个下载过程只从 5.00 爬到 5.30，再被下面 «>0.5 才回报» 的节流判据挡住，
+// 于是 UI 从第一帧起就停在 5% 不动（stage 侧再乘 85/30 只剩 5→5.85）。
+// 正确刻度是 5→35（stage 再重映射到 5→90），乘数必须是 30。
+func downloadPct(done, size int64) float64 {
+	if size <= 0 {
+		return 5
+	}
+	r := float64(done) / float64(size)
+	if r < 0 {
+		r = 0
+	}
+	if r > 1 {
+		r = 1
+	}
+	return 5 + r*30
+}
+
 // ensureFpk 返回本地 FPK 路径：downloads/staging 里已有完整文件则复用，
 // 否则走统一下载引擎（aria2 多连接 + 镜像候选）下载到持久缓存。
 func (p *Pipeline) ensureFpk(ctx context.Context, app *source.App, progress ProgressFn) (string, error) {
@@ -287,9 +389,15 @@ func (p *Pipeline) ensureFpk(ctx context.Context, app *source.App, progress Prog
 	if sizeBytes <= 0 && len(sizeCands) > 0 {
 		sizeBytes = sizeCands[0]
 	}
+	// 0.6.617：先解析出本次真正可写的下载目录（配置目录不可写 → 兜底目录）。
+	dlDir, derr := p.resolveDownloadDir(progress)
+	if derr != nil {
+		return "", derr
+	}
 	// 复用已下载（A3：严格核验——缓存文件名跨源共享 <appname>.fpk，
 	// 其他源/其他版本的同名文件不得误复用；排除 aria2 续传残留）
-	for _, dir := range []string{p.Downloads, p.Staging} {
+	// 仍然先看配置目录：它不可写但可读时，旧缓存依旧可以复用。
+	for _, dir := range []string{p.Downloads, dlDir, p.Staging} {
 		cand := filepath.Join(dir, fileName)
 		info, err := os.Stat(cand)
 		if err != nil || info.Size() <= 0 {
@@ -300,11 +408,12 @@ func (p *Pipeline) ensureFpk(ctx context.Context, app *source.App, progress Prog
 		}
 		if reuseOK(cand, app, info.Size(), sizeCands) {
 			progress("复用已下载的安装包", 5)
+			writeSourceMeta(cand, app.Name, app.Source)
 			return cand, nil
 		}
 	}
 	// 下载落持久缓存（与「下载 FPK」任务共享，装完不丢）
-	dst := filepath.Join(p.Downloads, fileName)
+	dst := filepath.Join(dlDir, fileName)
 	progress("下载安装包…", 5)
 	var cands []string
 	if p.FPKCandidates != nil {
@@ -322,7 +431,7 @@ func (p *Pipeline) ensureFpk(ctx context.Context, app *source.App, progress Prog
 			if size <= 0 {
 				return
 			}
-			pct := 5 + float64(done)/float64(size)*0.3
+			pct := downloadPct(done, size)
 			if pct-lastPct > 0.5 || pct >= 35 {
 				progress(fmt.Sprintf("下载安装包… %.1fMB/%.1fMB", float64(done)/(1<<20), float64(size)/(1<<20)), pct)
 				lastPct = pct
@@ -338,7 +447,24 @@ func (p *Pipeline) ensureFpk(ctx context.Context, app *source.App, progress Prog
 	if err := verifyDownloaded(dst, app); err != nil {
 		return "", err
 	}
+	// 0.6.589：记录「这个包来自哪个源」——FPK 下载列表按 appname 反查源名时，
+	// 同名多源（magpie：Blue-Mink / zcc050）会命中错误的那一个（用户实报
+	// 「下载的是 zcc050 的包，列表里显示 Blue-Mink」）。
+	writeSourceMeta(dst, app.Name, app.Source)
 	return dst, nil
+}
+
+// writeSourceMeta 在 FPK 旁边写来源侧车 <fpk>.meta.json（尽力而为，
+// 失败只影响下载列表里的源名展示，不影响安装/下载本身）。
+func writeSourceMeta(fpkPath, appName, srcName string) {
+	if fpkPath == "" || srcName == "" {
+		return
+	}
+	b, err := json.Marshal(map[string]string{"app_name": appName, "source": srcName})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(fpkPath+".meta.json", b, 0o644)
 }
 
 // reuseOK 判断现有缓存文件能否作为当前源当前版本的包复用（三级核验，
@@ -400,13 +526,30 @@ func sourceMismatchErr(app *source.App, path, head string) error {
 	return errors.New(msg)
 }
 
+// outcomeVerifyBudget 返回「平台报错后回查已装版本」的预算（0.6.617）。
+// ErrTaskOutcomeUnknown = 平台任务记录被回收（大应用仍可能在后台跑），
+// 20s 必然不够 → 放宽到 90s；其它错误保持既有的 20s。
+func outcomeVerifyBudget(err error) time.Duration {
+	if err != nil && errors.Is(err, platform.ErrTaskOutcomeUnknown) {
+		return 90 * time.Second
+	}
+	return 20 * time.Second
+}
+
 // installedAtLeast 回查已装版本是否已达到 target（0.6.398：错误补偿用，
 // 必须比版本，不能只看「出现在已装列表」——旧版本已在列表里时那会误判）。
 func (p *Pipeline) installedAtLeast(ctx context.Context, appName, target string, budget time.Duration) bool {
+	return p.installedAtLeastProgress(ctx, appName, target, budget, nil)
+}
+
+// installedAtLeastProgress 同 installedAtLeast，额外每 5s 调一次 tick（0.6.617）：
+// 「结果未知」的复核可能等 90s，没有进度反馈会被误认为卡死。
+func (p *Pipeline) installedAtLeastProgress(ctx context.Context, appName, target string, budget time.Duration, tick func()) bool {
 	if target == "" {
 		return false
 	}
 	deadline := time.Now().Add(budget)
+	lastTick := time.Now()
 	for {
 		if inst, err := platform.FindInstalled(ctx, appName); err == nil && inst != nil {
 			if source.VersionEqual(inst.Version, target) || source.IsNewer(inst.Version, target) {
@@ -415,6 +558,10 @@ func (p *Pipeline) installedAtLeast(ctx context.Context, appName, target string,
 		}
 		if time.Now().After(deadline) {
 			return false
+		}
+		if tick != nil && time.Since(lastTick) >= 5*time.Second {
+			tick()
+			lastTick = time.Now()
 		}
 		select {
 		case <-ctx.Done():
@@ -487,9 +634,25 @@ func (p *Pipeline) Uninstall(ctx context.Context, appname string, deleteData boo
 	}
 	defer release()
 	progress(fmt.Sprintf("%s %s…", what, appname), 5)
-	return platform.Uninstall(ctx, appname, deleteData, func(f float64) {
+	if err := platform.Uninstall(ctx, appname, deleteData, func(f float64) {
 		progress("卸载中…", 5+f*0.9)
-	})
+	}); err != nil {
+		return err
+	}
+	if !deleteData {
+		return nil
+	}
+	// 0.6.615：平台的 wizard_delete_data 在部分 fnOS 版本上不落地（应用已卸载、
+	// @appdata 目录还在），所以这里按 appname 精确兜底删除，见 appdata_delete.go。
+	progress("清理应用数据…", 96)
+	removed, err := RemoveAppDataDirs(appname)
+	if err != nil {
+		return fmt.Errorf("应用已卸载，但删除数据目录失败：%w", err)
+	}
+	if len(removed) == 0 {
+		progress("应用数据目录已不存在（可能由平台删除）", 98)
+	}
+	return nil
 }
 
 // StartApp 启动已安装应用。

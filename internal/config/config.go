@@ -3,6 +3,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -85,6 +86,9 @@ type Config struct {
 	Sources       []SourceRef `json:"sources"`
 	DownloadDir   string      `json:"download_dir"`
 	InstallVolume int         `json:"install_volume,omitempty"`
+	// InstallAutoStart 新装后是否立即启动（0.6.613）：nil = 默认 true
+	//（与官方 cloud 通道历史行为一致）；显式 false = 装完保持停止。
+	InstallAutoStart *bool `json:"install_auto_start,omitempty"`
 	// 加速源选择（auto/镜像key/direct/custom + 自定义地址）
 	Mirror       string `json:"mirror,omitempty"`
 	DockerMirror string `json:"docker_mirror,omitempty"`
@@ -125,6 +129,13 @@ type Config struct {
 	// 空串=DefaultAboutListsURL。改清单不需要重建 FPK；远程不可用时
 	// 更新日志回落构建内嵌文本，文档卡隐藏。
 	AboutListsURL string `json:"about_lists_url,omitempty"`
+	// 自更新发布端点覆盖（0.6.607）：默认空 = 官方 GitHub。仅供内网演练
+	// （如自建 Gitea）把探测源指到别处。自更新验签仍是 go:embed 内嵌
+	// minisign 公钥 + .sha256 双校验（fail-closed），指向其它源最多只能让
+	// 更新失败，无法安装未经发布机私钥签名的包。
+	// base 填站点根（如 http://192.0.2.10:3033），代码自动拼 /api/v1。
+	SelfUpdateBase string `json:"self_update_base,omitempty"`
+	SelfUpdateRepo string `json:"self_update_repo,omitempty"`
 	// 0.6.325 安全加固 R1：允许「源列表同步」添加非公共地址（内网/环回）的源。
 	// 默认 false = 远端清单里的非公共地址一律跳过（防清单驱动 SSRF）；
 	// 管理员显式手工添加源（应用源页输入框）不受此开关影响。
@@ -508,7 +519,13 @@ func openSecrets(cfg *Config) {
 
 // storageCopy 返回用于落盘的副本：敏感字段加密，其余原样；**内存实例不被改写**
 // （面板客户端/通知发送始终拿到明文）。
-func (c *Config) storageCopy() *Config {
+//
+// 2026-11-28 安全加固 P2：任一敏感字段加密失败即**返回错误、整份拒绝落盘**
+// —— 磁盘上的 config.json 原样不动（旧密文保留），绝不退化成明文写盘。
+// 历史行为是「打一行日志后照写明文」，在密钥损坏（缺失/长度不对/不可读）
+// 且用户重填凭据时会把口令与 token 明文落盘，备份/贴图/运维脚本带走即泄露。
+// 调用点多为 `_ = cfg.Save(...)`（丢返回值），故计数 + 日志都在 Save 内闭环。
+func (c *Config) storageCopy() (*Config, error) {
 	snap := *c
 	if c.NotifyChannels != nil {
 		snap.NotifyChannels = make([]NotifyChannel, len(c.NotifyChannels))
@@ -525,27 +542,31 @@ func (c *Config) storageCopy() *Config {
 		}
 	}
 	if codec != nil {
+		var failed []string
 		if snap.PanelPassword != "" {
 			if sealed, err := codec.Seal(snap.PanelPassword); err == nil {
 				snap.PanelPassword = sealed
 			} else {
-				log.Printf("面板口令加密失败（将以明文落盘，请检查数据目录写入权限）: %v", err)
+				failed = append(failed, "面板口令: "+err.Error())
 			}
 		}
 		if snap.GithubToken != "" {
 			if sealed, err := codec.Seal(snap.GithubToken); err == nil {
 				snap.GithubToken = sealed
 			} else {
-				log.Printf("GitHub token 加密失败（将以明文落盘，请检查数据目录写入权限）: %v", err)
+				failed = append(failed, "GitHub token: "+err.Error())
 			}
 		}
 		if extraCodec != nil {
 			if _, err := extraCodec(&snap, true); err != nil {
-				log.Printf("通知渠道凭据加密出错: %v", err)
+				failed = append(failed, "通知渠道凭据: "+err.Error())
 			}
 		}
+		if len(failed) > 0 {
+			return nil, fmt.Errorf("凭据加密不可用，拒绝写盘（不会落明文，磁盘配置保持不变）: %s", strings.Join(failed, "; "))
+		}
 	}
-	return &snap
+	return &snap, nil
 }
 
 // Save 将配置写回 dataDir（目录不存在时创建）；敏感字段在此加密（0.6.220）。
@@ -560,13 +581,84 @@ func (c *Config) storageCopy() *Config {
 // 后发现设置回退。这里累计两类计数，供 /api/health、通知与设置页横幅使用；
 // 日志也按类别分开，避免「拒绝写入」和「磁盘满」混在一起。
 var (
-	saveRejected atomic.Int64 // 被数据目录守卫拒绝
-	saveFailed   atomic.Int64 // 通过守卫但真正写盘失败（权限/磁盘/IO）
+	saveRejected  atomic.Int64 // 被数据目录守卫拒绝
+	saveFailed    atomic.Int64 // 通过守卫但真正写盘失败（权限/磁盘/IO）
+	saveInsecure  atomic.Int64 // 凭据加密不可用而拒绝写盘（P2：不落明文）
+	savePlaintext atomic.Int64 // 密钥不可用（codec==nil）但仍有凭据 → 本次将明文落盘（0.6.584 观测量）
 )
 
 // SaveStats 返回 (守卫拒绝次数, 写盘失败次数)，进程内自增、不落盘。
 func SaveStats() (rejected, failed int64) {
 	return saveRejected.Load(), saveFailed.Load()
+}
+
+// SaveInsecureCount 因「凭据加密不可用」而拒绝写盘的次数（2026-11-28 P2）。
+// 与 SaveStats 分开计数：这是安全降级被拦下，不是磁盘故障。
+func SaveInsecureCount() int64 { return saveInsecure.Load() }
+
+// SavePlaintextCount 因「加密器未注入（codec==nil）且配置含凭据」而明文落盘的次数
+// （0.6.584，缺陷 ③ 方案丙第①步：只观测，不改变写盘行为）。
+func SavePlaintextCount() int64 { return savePlaintext.Load() }
+
+// hasSecrets 配置里是否存在需要在落盘时加密的凭据。
+func (c *Config) hasSecrets() bool {
+	return c.PanelPassword != "" || c.GithubToken != "" || len(c.NotifyChannels) > 0
+}
+
+// ErrPlaintextSecrets 密钥不可用（codec==nil）而本次保存会引入**新的明文凭据**时返回。
+// 0.6.585（缺陷 ③ 收口）：只拒绝「危险变更」，非敏感改动仍可正常保存。
+var ErrPlaintextSecrets = errors.New("凭据加密不可用（密钥缺失或损坏）：为避免明文落盘，本次包含新凭据的保存已拒绝；请恢复密钥后重试")
+
+// plaintextSecretsChanged 判断 codec 不可用时，本次保存是否引入了新的明文凭据。
+// 与磁盘原值逐项比较：值没变（写回原密文）、清空、或仅改名 → 不算危险。
+func (c *Config) plaintextSecretsChanged(dataDir string) bool {
+	var stored struct {
+		PanelPassword  string          `json:"panel_password"`
+		GithubToken    string          `json:"github_token"`
+		NotifyChannels []NotifyChannel `json:"notify_channels"`
+	}
+	if raw, err := os.ReadFile(Path(dataDir)); err == nil {
+		_ = json.Unmarshal(raw, &stored) // 解析失败按「无原值」处理（更严格）
+	}
+	if c.PanelPassword != "" && c.PanelPassword != stored.PanelPassword {
+		return true
+	}
+	if c.GithubToken != "" && c.GithubToken != stored.GithubToken {
+		return true
+	}
+	prev := make(map[string]map[string]string, len(stored.NotifyChannels))
+	for _, ch := range stored.NotifyChannels {
+		prev[ch.ID] = ch.Params
+	}
+	for _, ch := range c.NotifyChannels {
+		for k, v := range ch.Params {
+			if v == "" || strings.HasPrefix(v, "****") {
+				continue // 空值=清除（安全）；****=脱敏回显未改动
+			}
+			if old, ok := prev[ch.ID]; !ok || old[k] != v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasUnsealedSecrets 是否会把「未加密的凭据」写进配置文件（历史明文 / 密钥坏时的原值）。
+func (c *Config) hasUnsealedSecrets() bool {
+	if c.PanelPassword != "" && !secret.IsSealed(c.PanelPassword) {
+		return true
+	}
+	if c.GithubToken != "" && !secret.IsSealed(c.GithubToken) {
+		return true
+	}
+	for _, ch := range c.NotifyChannels {
+		for _, v := range ch.Params {
+			if v != "" && !secret.IsSealed(v) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *Config) Save(dataDir string) error {
@@ -575,12 +667,33 @@ func (c *Config) Save(dataDir string) error {
 		log.Printf("[datadir] 拒绝写入 %s: %v", dataDir, err)
 		return err
 	}
+	// 0.6.585（缺陷 ③ 收口）：密钥不可用（codec==nil）时——
+	//  · 本次提交引入了新凭据 → 拒绝写盘（磁盘保持不变，绝不落明文）；
+	//  · 只改非敏感字段（凭据原样写回原密文）→ 照常保存，不影响可用性。
+	if codec == nil && c.hasSecrets() {
+		if c.plaintextSecretsChanged(dataDir) {
+			saveInsecure.Add(1)
+			log.Printf("[security] 凭据加密不可用且本次提交包含新凭据：拒绝写盘（不会落明文，磁盘配置保持不变）")
+			return ErrPlaintextSecrets
+		}
+		if c.hasUnsealedSecrets() {
+			savePlaintext.Add(1)
+			log.Printf("[security] 凭据加密不可用，本次保存仍会写入历史明文凭据（未新增）；请修复密钥后重填")
+		}
+	}
+	// P2：先加密、后落盘——拒绝时连目录都不创建，零副作用。
+	snap, cerr := c.storageCopy()
+	if cerr != nil {
+		saveInsecure.Add(1)
+		log.Printf("[security] %v", cerr)
+		return cerr
+	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		saveFailed.Add(1)
 		log.Printf("[datadir] 建目录失败 %s: %v", dataDir, err)
 		return err
 	}
-	raw, err := json.MarshalIndent(c.storageCopy(), "", "  ")
+	raw, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		saveFailed.Add(1)
 		log.Printf("[datadir] 序列化配置失败 %s: %v", dataDir, err)

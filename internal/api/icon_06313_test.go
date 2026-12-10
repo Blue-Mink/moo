@@ -98,7 +98,7 @@ func TestIconStore_06313_MemMaxEnv(t *testing.T) {
 	}
 }
 
-// 超 2000 淘汰的文件↔索引配对（B4 关注点：文件删与索引删必须配对，
+// 超上限淘汰的文件↔索引配对（B4 关注点：文件删与索引删必须配对，
 // 无孤儿文件=无磁盘泄漏；cleanupOrphans 兜底之外的主动验证）。
 // 注：淘汰排序是 0.6.312 既有的「右到左插入排序」（并非严格 LRU，
 // 淘汰哪几条依赖 map 迭代序，属遗留行为、不在本批次范围）——故只断言
@@ -107,12 +107,13 @@ func TestIconStore_06313_EvictionPairsFilesAndIndex(t *testing.T) {
 	dir := t.TempDir()
 	st := newIconStore(dir)
 	st.memMax = 0
-	// 3 个真实文件 + 1999 个假条目（盘上无文件）= 2002 > 2000
+	// 3 个真实文件 + (上限-2) 个假条目（盘上无文件）= 上限+1；再 Put 一条
+	// → 上限+2，触发淘汰回到 iconDiskMax。0.6.580 起上限是 4096，故按常量算。
 	for i := 0; i < 3; i++ {
 		st.Put(kvKey(i), testPNG, "image/png")
 	}
 	now := time.Now().Unix()
-	for i := 0; i < 1999; i++ {
+	for i := 0; i < iconDiskMax-2; i++ {
 		k := "fake@" + kvKey(i)
 		st.index[k] = iconDiskRef{File: diskIconFile(k, "image/png"), CT: "image/png", TS: now - int64(20000-i)}
 	}

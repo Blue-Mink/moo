@@ -43,6 +43,10 @@ type Server struct {
 	Src    *source.Manager
 	Tasks  *task.Manager
 	Ops    *operation.Queue
+	// 0.6.618：应用分享海报的二维码缓存（text+size → PNG），见 share.go。
+	shareQR shareQRCache
+	// 0.6.622：分享海报暂存（上传 PNG → 真实图片 URL，供手机长按保存）。
+	sharePoster sharePosterCache
 	// BlacklistLKGPath 下架黑名单的 last-known-good 落盘路径（空 = <data>/blacklist_last.json）。
 	// 只为单测注入临时目录；生产恒为空。
 	BlacklistLKGPath string
@@ -50,9 +54,15 @@ type Server struct {
 	// 断线续传后可能有多个 SSE 连接跟随同一操作，副作用必须幂等（SSE_RESUME）。
 	opFinalized sync.Map
 	Pipe        *pipeline.Pipeline
-	WebFS       fs.FS
-	Mirrors     *mirrorMonitor
-	Panel       *Panel
+	// 0.6.617：下载目录可写性探测缓存（60s）。避免设置页每次 GET 都摸磁盘。
+	dlProbeMu  sync.Mutex
+	dlProbeAt  time.Time
+	dlProbeDir string
+	dlProbeOK  bool
+	dlProbeErr string
+	WebFS      fs.FS
+	Mirrors    *mirrorMonitor
+	Panel      *Panel
 	// SysUpdate fnOS 系统更新采集（只提示不安装，12h 缓存）
 	SysUpdate *sysupdate.Collector
 	// GHStats GitHub Release 资产下载量同步（第三方源目录不统计下载量的补数通道）
@@ -288,9 +298,10 @@ func (s *Server) Handler(trust bool) http.Handler {
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"version": s.Version, "trusted": trusted(r)})
 	})
-	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"version": s.Version, "platform": "fnos"})
-	})
+	// /api/status：存活探针（Moo Mate / 外部看门狗 / 首页自检）。
+	// 0.6.613：显式给出 ok + service——此前只有 version/platform，同一个转发
+	// 端口上换成别的 JSON 服务也能被误判为「Moo 在跑」（FnDepot 8.48 同款坑）。
+	mux.HandleFunc("GET /api/status", s.statusGet)
 	mux.HandleFunc("GET /api/about", s.aboutGet)
 	mux.HandleFunc("GET /api/about/mem", s.aboutMemGet)
 	// 0.6.384：关于页远程清单（更新日志 / 文档和技能 / 开发者文档）立即刷新。
@@ -319,6 +330,17 @@ func (s *Server) Handler(trust bool) http.Handler {
 	mux.HandleFunc("GET /api/installed-detail", s.installedDetail)
 	mux.HandleFunc("GET /api/apps", s.appsWithEtag)
 	mux.HandleFunc("GET /api/apps/{key}", s.appDetail)
+	// 0.6.618 应用分享：详情页海报里的二维码（纯图片，同 text+size 缓存）。
+	mux.HandleFunc("GET /api/share/qr", s.shareQRGet)
+	// 0.6.622：分享海报暂存——POST 上传 PNG 换真实图片 URL；GET 取图（无鉴权）。
+	mux.HandleFunc("POST /api/share/poster", s.requireAdminNoCsrf(s.sharePosterPost))
+	// 0.6.645：面板网关对「二进制 body 的 POST」一律 403，但 GET 正常；这里同时挂
+	// PUT / PATCH，前端先试 PUT（多半能过闸），过不了再退回本地 blob 下载。
+	mux.HandleFunc("PUT /api/share/poster", s.requireAdminNoCsrf(s.sharePosterPost))
+	mux.HandleFunc("PATCH /api/share/poster", s.requireAdminNoCsrf(s.sharePosterPost))
+	mux.HandleFunc("GET /api/share/poster/{id}", s.sharePosterGet)
+	// 0.6.625：前端保存/复制能力与结果上报（只写日志，便于定位手机 WebView 行为）。
+	mux.HandleFunc("POST /api/share/diag", s.shareDiag)
 	// 图标集版本戳（前端 SW 用：源同步时间变化 ⇒ 图标缓存换版）。
 	// 几百字节的小 JSON，必须 no-store——SW 每次激活都取，缓存了会卡在旧版本。
 	mux.HandleFunc("GET /api/icons/version", func(w http.ResponseWriter, r *http.Request) {
@@ -355,6 +377,8 @@ func (s *Server) Handler(trust bool) http.Handler {
 	// ---- 每应用操作（SSE） ----
 	mux.HandleFunc("GET /api/apps/{key}/wizard", s.appWizard)
 	mux.HandleFunc("POST /api/apps/{key}/install", s.requireAdmin(s.appInstallSSE))
+	// 0.6.587：真取消（此前前端「取消」只断 SSE，后台操作仍在跑）。
+	mux.HandleFunc("POST /api/ops/{id}/cancel", s.requireAdmin(s.opCancel))
 	mux.HandleFunc("POST /api/apps/{key}/stage", s.requireAdmin(s.appStageSSE))
 	// fnOS 系统更新（只提示不安装）：读缓存 / 强制刷新
 	mux.HandleFunc("GET /api/sysupdate", s.requireAdmin(s.sysUpdateStatus))
@@ -434,6 +458,9 @@ func (s *Server) Handler(trust bool) http.Handler {
 	mux.HandleFunc("POST /api/fpk-downloads/upload", s.requireAdmin(s.uploadFpkDownload))
 	mux.HandleFunc("POST /api/fpk-downloads/batch-delete", s.requireAdmin(s.batchRemoveDownloads))
 	mux.HandleFunc("POST /api/fpk-downloads/{name}/install", s.requireAdmin(s.installDownloadSSE))
+	mux.HandleFunc("POST /api/fpk-downloads/install-path", s.requireAdmin(s.installPathSSE))
+	// 0.6.651：本地/缓存 FPK 安装前的签名预检（未签名/自检无效时前端先确认）
+	mux.HandleFunc("POST /api/fpk-downloads/signature", s.requireAdmin(s.fpkSignature))
 	mux.HandleFunc("GET /api/fpk-downloads/{name}/wizard", s.requireAdmin(s.fpkDownloadWizard))
 
 	// ---- KSpeeder 独立应用（0.6.524：下载改读 lists/kspeeder.txt 远端清单）----
@@ -522,6 +549,25 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions &&
 			r.Header.Get("X-Moo-Admin") == "" {
 			writeErr(w, http.StatusBadRequest, errors.New("缺少请求校验头（X-Moo-Admin），请刷新 Moo 页面后重试"))
+			return
+		}
+		next(w, r)
+	}
+}
+
+// requireAdminNoCsrf 与 requireAdmin 相同，但豁免 X-Moo-Admin 自定义头校验。
+// 0.6.641：真机实证「海报上传」在手机 App 内经面板网关时收到网关 403，而同样
+// POST 的 /api/share/diag（不带自定义头）能通过 —— 怀疑网关会拦带自定义头的请求。
+// 该端点仅暂存一张图片，CSRF 即使成功也只会给对方塞一张图，无需该纵深防御。
+func (s *Server) requireAdminNoCsrf(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, _ := userFrom(r.Context())
+		if !u.Trusted {
+			writeErr(w, http.StatusForbidden, errors.New("该操作需通过面板网关入口（管理员身份）"))
+			return
+		}
+		if !u.IsAdmin {
+			writeErr(w, http.StatusForbidden, errors.New("需要管理员权限（当前用户: "+orAnon(u.Username)+"）"))
 			return
 		}
 		next(w, r)
@@ -661,6 +707,11 @@ func sseStart(w http.ResponseWriter) http.Flusher {
 		f.Flush()
 	}
 	return f
+}
+
+// statusGet 返回存活探针（0.6.613：ok / service 便于区分「端口通但不是 Moo」）。
+func (s *Server) statusGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"ok": true, "service": "moo", "version": s.Version, "platform": "fnos"})
 }
 
 // sseSend 发送一条 SSE data 事件。

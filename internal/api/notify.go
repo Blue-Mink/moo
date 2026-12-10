@@ -578,8 +578,15 @@ func (s *Server) notifyChannelsPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	in.ID = "ch_" + time.Now().Format("20060102150405") + randShort(4)
+	prevChannels := s.cfg().NotifyChannels
 	s.cfg().NotifyChannels = append(s.cfg().NotifyChannels, in)
-	_ = s.cfg().Save(dataDirOf(s))
+	// 0.6.585：落盘失败（如密钥不可用拒绝明文）必须回滚内存，避免「界面有、重启没了」。
+	if err := s.cfg().Save(dataDirOf(s)); err != nil {
+		s.cfg().NotifyChannels = prevChannels
+		notifyMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("保存渠道失败: %w", err))
+		return
+	}
 	saved := in
 	notifyMu.Unlock()
 	writeJSON(w, map[string]any{"ok": true, "channel": notify.Masked(saved)})
@@ -617,15 +624,18 @@ func (s *Server) notifyChannelPut(w http.ResponseWriter, r *http.Request) {
 		merged.Timeout = in.Timeout
 	}
 	if len(in.Params) > 0 {
-		if merged.Params == nil {
-			merged.Params = make(map[string]string)
+		// 0.6.585：先深拷贝再改——merged 与 cur 共享同一个 map，直接改会污染回滚快照。
+		np := make(map[string]string, len(cur.Params)+len(in.Params))
+		for k, v := range cur.Params {
+			np[k] = v
 		}
 		for k, v := range in.Params {
 			if strings.HasPrefix(v, "****") {
 				continue // 脱敏回显值 = 未改动
 			}
-			merged.Params[k] = v
+			np[k] = v
 		}
+		merged.Params = np
 	}
 	if errList := notify.Validate(merged); len(errList) > 0 {
 		notifyMu.Unlock()
@@ -633,7 +643,12 @@ func (s *Server) notifyChannelPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg().NotifyChannels[idx] = merged
-	_ = s.cfg().Save(dataDirOf(s))
+	if err := s.cfg().Save(dataDirOf(s)); err != nil {
+		s.cfg().NotifyChannels[idx] = cur
+		notifyMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("保存渠道失败: %w", err))
+		return
+	}
 	saved := merged
 	notifyMu.Unlock()
 	writeJSON(w, map[string]any{"ok": true, "channel": notify.Masked(saved)})
@@ -643,7 +658,8 @@ func (s *Server) notifyChannelPut(w http.ResponseWriter, r *http.Request) {
 func (s *Server) notifyChannelDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	notifyMu.Lock()
-	out := s.cfg().NotifyChannels[:0]
+	prevChannels := append([]config.NotifyChannel(nil), s.cfg().NotifyChannels...)
+	out := make([]config.NotifyChannel, 0, len(s.cfg().NotifyChannels))
 	removed := false
 	for _, c := range s.cfg().NotifyChannels {
 		if c.ID == id {
@@ -654,7 +670,12 @@ func (s *Server) notifyChannelDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfg().NotifyChannels = out
 	if removed {
-		_ = s.cfg().Save(dataDirOf(s))
+		if err := s.cfg().Save(dataDirOf(s)); err != nil {
+			s.cfg().NotifyChannels = prevChannels
+			notifyMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("保存渠道失败: %w", err))
+			return
+		}
 	}
 	notifyMu.Unlock()
 	if !removed {

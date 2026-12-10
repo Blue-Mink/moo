@@ -618,7 +618,7 @@ func (s *Server) daemonInstallOne(ctx context.Context, appName, sourceID, versio
 	for _, p := range customParams {
 		params = append(params, platform.WizardParam{Key: p.Key, Value: p.Value})
 	}
-	return platform.InstallCloud(ctx, appName, sourceID, version, volume, params, func(pct float64) {
+	return platform.InstallCloud(ctx, appName, sourceID, version, volume, s.installAutoStart(), params, func(pct float64) {
 		progress(fmt.Sprintf("从官方应用中心下载并安装 %s… %d%%", appName, int(pct)), pct)
 	})
 }
@@ -645,8 +645,14 @@ func (s *Server) verifyPanelInstalled(ctx context.Context, appName string) error
 	}
 }
 
-// panelWizard GET /api/apps/{key}/wizard（官方应用）：先触发官方下载
-// （daemon 通道），再取 install/info 向导定义（daemon 通道）。
+// panelWizard GET /api/apps/{key}/wizard（官方应用）：取 install/info 向导定义
+// （daemon 通道），包未下载时才先触发官方下载。
+//
+// 0.6.595：改为**幂等**——前端「先 stage 下载（进度可见）→ 再弹安装确认 → 取向导」
+// 的流程里，包在 stage 阶段已经落盘，此时 install/info 是毫秒级快路径。
+// 旧实现无条件先 panelDownloadOnly，会在「前端已经下过」时二次下载（浪费整包带宽、
+// 用户还会看到确认后又卡住数分钟）。现在只在快路径失败（包未下载/被清理/直接
+// 请求本端点）时才下载并重取，两种路径的错误回包形状完全一致。
 func (s *Server) panelWizard(w http.ResponseWriter, r *http.Request, appName string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Minute)
 	defer cancel()
@@ -655,14 +661,18 @@ func (s *Server) panelWizard(w http.ResponseWriter, r *http.Request, appName str
 		writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()})
 		return
 	}
-	if _, err := s.panelDownloadOnly(ctx, appName, pa.SourceID, pa.Version, s.panelDefaultVolume()); err != nil {
-		writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()})
-		return
-	}
 	info, err := platform.FetchCloudWizard(ctx, appName, pa.Version)
 	if err != nil {
-		writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()})
-		return
+		// 快路径失败（包还没下载）→ 下载兜底后重取一次。
+		if _, derr := s.panelDownloadOnly(ctx, appName, pa.SourceID, pa.Version, s.panelDefaultVolume()); derr != nil {
+			writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": derr.Error()})
+			return
+		}
+		info, err = platform.FetchCloudWizard(ctx, appName, pa.Version)
+		if err != nil {
+			writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()})
+			return
+		}
 	}
 	writeJSON(w, map[string]any{
 		"appname":           appName,

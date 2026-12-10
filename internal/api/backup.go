@@ -281,6 +281,11 @@ func (s *Server) cleanAppCacheWithDays(days int) (int, int64, error) {
 	}
 	dir := s.appCacheDir()
 	removed, bytes := 0, int64(0)
+	// 0.6.617：记录实际删除的文件名，交给 readmeStore 精确 forget。
+	// 此前不论删了多少都调用 Reset（清空整个索引）——按天部分清理后，
+	// 未过期的新 README 文件失去索引引用，成了永远不可达的孤儿正文
+	// （实测 1179 个 / 240MB+）。
+	deleted := map[string]bool{}
 	_ = filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return nil
@@ -295,6 +300,7 @@ func (s *Server) cleanAppCacheWithDays(days int) (int, int64, error) {
 		if os.Remove(p) == nil {
 			removed++
 			bytes += fi.Size()
+			deleted[filepath.Base(p)] = true
 		}
 		return nil
 	})
@@ -309,6 +315,10 @@ func (s *Server) cleanAppCacheWithDays(days int) (int, int64, error) {
 		return nil
 	})
 	if removed > 0 {
+		// 0.6.580：清缓存必须同时让 README 两级缓存的内存视图失效——
+		// 否则删掉的只是 cache/ 文件，readmeStore 的 mem/index/neg 仍会
+		// 把「清之前」的内容继续供出去（「清了还是旧内容」的根因之一）。
+		s.readmeStore().PurgeFiles(deleted)
 		if days > 0 {
 			log.Printf("[backup] 应用缓存清理: 删除 %d 个 >%dd 的文件, 释放 %d B", removed, days, bytes)
 		} else {

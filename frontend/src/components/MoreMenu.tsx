@@ -2,6 +2,18 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { moreMenuLayout } from '@/lib/moreMenuLayout';
+
+/* 0.6.582：版本号宽度实测（11px 等宽近似）。canvas 拿不到时退回「6.6px/字符」估算。 */
+let hintMeasureCtx: CanvasRenderingContext2D | null | undefined;
+function measureHintWidth(text: string): number {
+  if (hintMeasureCtx === undefined) {
+    try { hintMeasureCtx = document.createElement('canvas').getContext('2d'); } catch { hintMeasureCtx = null; }
+  }
+  if (!hintMeasureCtx) return text.length * 6.6;
+  hintMeasureCtx.font = '11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  return hintMeasureCtx.measureText(text).width;
+}
 
 /* ── 0.6.360（用户定稿）：通用「⋯ 更多操作」钮 + 菜单 ─────────────────────
    用户要求（网页端）：①按钮不要外面的白色圆框（裸图标）②弹窗以按钮为中心
@@ -55,6 +67,14 @@ const MoreMenuButton: React.FC<Props> = ({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
+  /* 0.6.581（用户实报详情页「更新」项被版本号压住）：带 hint（版本提示）的菜单项
+     按 132px 排不下 —— 图标 + 「更新」+ vX.Y.Z 需要约 155px。这里统一抬到 168，
+     再由行内 min-w-0/truncate 兜底，绝不互相覆盖。 */
+  /* 0.6.582（用户追问「特别长的版本号怎么办」）：按最长版本号**实测**算宽——
+     短版本按内容加宽（下限 168）；长到 260px 还放不下时不再截断，改成两行
+     （上行「更新」，下行完整版本号，可断词换行），信息不丢、菜单不无限变宽。 */
+  const layout = moreMenuLayout([...items, ...dangerItems].map((i) => i.hint), measureHintWidth, menuWidth);
+  const width = layout.width;
 
   const resetConfirm = useCallback(() => {
     if (confirmTimer.current !== null) {
@@ -86,7 +106,7 @@ const MoreMenuButton: React.FC<Props> = ({
       const r = btnRef.current.getBoundingClientRect();
       const rows = items.length + dangerItems.length;
       const h = rows * 34 + 8 + (items.length && dangerItems.length ? 9 : 0);
-      const left = Math.max(8, Math.min(r.left + r.width / 2 - menuWidth / 2, window.innerWidth - menuWidth - 8));
+      const left = Math.max(8, Math.min(r.left + r.width / 2 - width / 2, window.innerWidth - width - 8));
       const top = Math.max(8, Math.min(r.bottom + 8, window.innerHeight - h - 8));
       setPos({ left, top });
     } else if (!portal && btnRef.current) {
@@ -100,8 +120,8 @@ const MoreMenuButton: React.FC<Props> = ({
          按 12 夹取后菜单右缘正好贴卡片内边而不是贴屏幕边。 */
       const pad = 12;
       const minLeft = (br ? br.left : 0) + pad;
-      const maxLeft = (br ? br.right : window.innerWidth) - menuWidth - pad;
-      const centered = r.left + r.width / 2 - menuWidth / 2;
+      const maxLeft = (br ? br.right : window.innerWidth) - width - pad;
+      const centered = r.left + r.width / 2 - width / 2;
       const left = maxLeft < minLeft ? minLeft : Math.min(Math.max(centered, minLeft), maxLeft);
       setDx(Math.round(left - centered));
     }
@@ -110,6 +130,8 @@ const MoreMenuButton: React.FC<Props> = ({
 
   const row = (it: MoreMenuItem) => {
     const armed = !!it.danger && confirmKey === it.key;
+    /* 0.6.582：这张菜单里有放不下的超长版本号 → 该项两行显示（全菜单统一口径） */
+    const stack = layout.stackHint && !!it.hint;
     return (
     <button
       key={it.key}
@@ -142,14 +164,35 @@ const MoreMenuButton: React.FC<Props> = ({
       }}
       className={cn(
         // 0.6.360（用户定稿）：选项文字居中对齐（图标 + 文案作为一组居中）
-        'flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-2 text-center text-[13px] hover:bg-muted disabled:opacity-50',
+        // 0.6.581（用户实报「详情页更新项被重叠覆盖」）：0.6.360 的
+        // justify-center + whitespace-nowrap + 132px 窄菜单，遇到「更新 +
+        // v1.4.1-beta.1」这种带版本提示的项时，label（flex 子项无 min-w-0）
+        // 不肯收缩 → 文字溢出压到版本提示上（截图上像「更」被版本覆盖）。
+        // 修法：行内 overflow-hidden + label min-w-0 可截断 + 有 hint 时加宽菜单。
+        'flex w-full items-center justify-center gap-1.5 overflow-hidden rounded-lg px-2 py-2 text-center text-[13px] hover:bg-muted disabled:opacity-50',
+        // 0.6.582：超长版本号 → 上行图标+标签、下行完整版本号（两行；不再省略丢信息）
+        stack ? 'flex-col gap-0.5' : 'whitespace-nowrap',
         // 0.6.536：危险项默认与其他项同色，确认态才变红
         armed ? 'bg-red-500/15 text-red-500 hover:bg-red-500/20' : 'text-foreground',
       )}
     >
-      <span className="shrink-0 opacity-80">{it.icon}</span>
-      <span className="truncate">{armed ? `确认${it.label}` : it.label}</span>
-      {it.hint && <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{it.hint}</span>}
+      <span className={cn('flex items-center gap-1.5', stack ? 'max-w-full justify-center' : 'min-w-0')}>
+        <span className="shrink-0 opacity-80">{it.icon}</span>
+        {/* 0.6.581：min-w-0 才能让 flex 子项真正收缩并省略，否则溢出压住版本提示 */}
+        <span className="min-w-0 truncate">{armed ? `确认${it.label}` : it.label}</span>
+      </span>
+      {it.hint && (stack ? (
+        /* 0.6.582：特别长的版本号完整显示（可断词换行，灰色小字第二行） */
+        <span className="max-w-full break-all text-center text-[10.5px] leading-tight text-muted-foreground">
+          {it.hint}
+        </span>
+      ) : (
+        /* 0.6.582：宽度已按实测算过，这里不再用 52% 硬性截半（否则中等长度版本会被
+           提前省略）；只保留 max-w-full + truncate 作为「测量偏差/超长」的最后兜底。 */
+        <span className="max-w-full shrink-0 truncate text-[11px] tabular-nums text-muted-foreground">
+          {it.hint}
+        </span>
+      ))}
     </button>
     );
   };
@@ -159,7 +202,7 @@ const MoreMenuButton: React.FC<Props> = ({
       id={menuId}
       role="menu"
       style={portal
-        ? { left: pos?.left ?? -9999, top: pos?.top ?? -9999, width: menuWidth }
+        ? { left: pos?.left ?? -9999, top: pos?.top ?? -9999, width }
         /* 0.6.366（用户实报「弹窗位置在安装/打开按钮下面」）：0.6.365 加的视口夹取
            在手机端把 innerWidth 读小，菜单被误左移半个菜单宽 → 整块跑到左边按钮下方。
            0.6.367：改为「以按钮居中为基准 + 按卡片（dialog）内边界算修正量 dx」，
@@ -167,7 +210,7 @@ const MoreMenuButton: React.FC<Props> = ({
            ⚠️ Tailwind v4 的 -translate-x-1/2 编译成 CSS `translate` 属性（不是
            transform）→ 这里必须覆盖 `translate`；若写 transform 会与类叠加，
            再左移半个菜单宽（实测菜单右缘跑到按钮中心）。 */
-        : { width: menuWidth, translate: `calc(-50% + ${dx}px)` }}
+        : { width, translate: `calc(-50% + ${dx}px)` }}
       className={cn(
         'z-[80] rounded-xl border border-border bg-popover p-1 shadow-lg',
         portal

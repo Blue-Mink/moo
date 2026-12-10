@@ -20,6 +20,7 @@ import (
 )
 
 func TestPutSettingsGitHubToken(t *testing.T) {
+	useTestSealer(t)
 	t.Setenv("MOO_DATA", t.TempDir())
 	cfg := &config.Config{}
 	f := source.NewGHForks("")

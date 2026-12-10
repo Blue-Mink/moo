@@ -224,3 +224,46 @@ func (m *Manager) disableSourceLocked(name string) bool {
 	}
 	return false
 }
+
+// RecordManualSyncResult 手动同步（POST /api/sources/{id}/sync）结束后，把
+// 「最近一次结果」写进该源的自动监测记录（0.6.616 B2）。
+//
+// 缺陷：手动同步失败此前只回 HTTP 502（前端弹一次错），源状态里的 last_error
+// 不动——用户回到源列表看不出任何异常，误以为源是好的。
+//
+// 红线（用户令「宁可漏停不可错停」）：这里**只写可观测字段**
+// （LastError / LastErrorAt），**绝不**推进 FailStreak、绝不置 FirstFailAt，
+// 因此绝不会触发自动停用/沉底。成功的同步清掉旧的 last_error（否则修好的源
+// 会一直挂着历史错误）；同步时刻本身由 refresh 成功路径的 UpdatedAt 表达
+// （/api/sources 的 last_fetched），不额外新增状态字段。
+func (m *Manager) RecordManualSyncResult(name string, syncErr error) {
+	if m == nil || name == "" {
+		return
+	}
+	m.mu.RLock()
+	exists := false
+	for i := range m.cfg.Sources {
+		if m.cfg.Sources[i].Name == name {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		m.mu.RUnlock()
+		return
+	}
+	// 锁序 m.mu → careMu（与 Sources / autoCareApplyLocked 一致）。
+	m.careMu.Lock()
+	rec := m.careRecordLocked(name)
+	if syncErr != nil {
+		rec.LastError = describeFetchError(syncErr)
+		rec.LastErrorAt = time.Now()
+	} else {
+		rec.LastError = ""
+		rec.LastErrorAt = time.Time{}
+	}
+	m.setCareRecordLocked(name, rec)
+	m.careMu.Unlock()
+	m.mu.RUnlock()
+	m.saveCareAsync()
+}

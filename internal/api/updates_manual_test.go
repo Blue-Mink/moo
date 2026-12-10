@@ -93,13 +93,13 @@ func TestListManualUpdatesSkipsIgnoredApps(t *testing.T) {
 	if n, _ := read(); n != 2 {
 		t.Fatalf("忽略前 count=%d，期望 2", n)
 	}
-	s.Cfg = &config.Config{UpdateIgnored: []string{"app.w"}}
+	s.setCfg(&config.Config{UpdateIgnored: []string{"app.w"}})
 	n, items := read()
 	if n != 1 || len(items) != 1 || items[0].App != "app.u" {
 		t.Fatalf("忽略 app.w 后 count=%d items=%+v，期望只剩 app.u", n, items)
 	}
 	// 取消忽略 → 条目仍在负缓存里，数字自动回来
-	s.Cfg = &config.Config{}
+	s.setCfg(&config.Config{})
 	if n, _ := read(); n != 2 {
 		t.Fatalf("取消忽略后 count=%d，期望 2", n)
 	}

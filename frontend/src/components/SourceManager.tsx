@@ -1440,7 +1440,7 @@ const SourceManager: React.FC<SourceManagerProps> = ({ onCatalogChanged, saveCou
           }}
           placeholder={'每行一个源地址，回车换行继续输入，例如：\nhttps://github.com/SomeAuthor/Apps\nhttps://example.com/moo.json'}
           rows={3}
-          className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="w-full resize-y scroll-mb-[45vh] rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
         <div className="flex items-center justify-between gap-2">
           <p className="text-[11px] leading-relaxed text-muted-foreground">

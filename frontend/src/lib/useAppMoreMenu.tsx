@@ -59,7 +59,7 @@ export function useAppMoreMenu(opts: Opts): { items: MoreMenuItem[]; dangerItems
     if (fpkBusy || !hasSource) return;
     setFpkBusy(true);
     let doneMsg = '';
-    downloadFpk(app.appname, (ev) => { if (ev.step === 'done' && ev.message) doneMsg = ev.message; })
+    downloadFpk(app.key || app.appname, (ev) => { if (ev.step === 'done' && ev.message) doneMsg = ev.message; })
       .promise
       .then(async () => { toast.success(doneMsg || 'FPK 下载完成'); await refreshCachedFpk(); })
       .catch((e: unknown) => {

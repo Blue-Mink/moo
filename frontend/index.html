@@ -5,7 +5,8 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
     <link rel="icon" type="image/png" sizes="48x48" href="./icon-48.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="./icon-32.png" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- 0.6.650：interactive-widget=resizes-content 让 Android 键盘弹出时收缩布局视口（Safari 忽略该值，无副作用） -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <!-- 状态栏/导航栏配色跟随主题（飞牛 app WebView 读 theme-color） -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f7" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />

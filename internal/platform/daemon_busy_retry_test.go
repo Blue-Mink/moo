@@ -169,7 +169,7 @@ func TestBusyRetry_InstallTaskRetries(t *testing.T) {
 	shortBusyBackoff(t)
 	d := newFakeBusyDaemon(t, routeInstallTask, 1)
 	st := &StagedPackage{AppName: "demo", Version: "1.0.0", PackageType: "fpk", Path: "/tmp/demo.fpk"}
-	if err := InstallFpk(context.Background(), st, 1, nil, nil); err != nil {
+	if err := InstallFpk(context.Background(), st, 1, true, nil, nil); err != nil {
 		t.Fatalf("install 应重试成功: %v", err)
 	}
 	if n := d.callCount(routeInstallTask); n != 2 {

@@ -82,7 +82,7 @@ func TestInstallFpk_ConfiguredVolume_PassedThrough(t *testing.T) {
 		t.Error("配置卷 >0 时不得触发默认卷探测")
 		return 0, nil
 	})
-	if err := InstallFpk(context.Background(), fpkStaged(), 2, nil, nil); err != nil {
+	if err := InstallFpk(context.Background(), fpkStaged(), 2, true, nil, nil); err != nil {
 		t.Fatalf("配置卷=2 应正常安装: %v", err)
 	}
 	sp := instSystemParams(t, d.instBody)
@@ -95,7 +95,7 @@ func TestInstallFpk_ConfiguredVolume_PassedThrough(t *testing.T) {
 func TestInstallFpk_Unset_FallsBackToDefaultVolume(t *testing.T) {
 	d := newFakeInstallDaemon(t)
 	withDefaultVolumeFn(t, func() (int, error) { return 7, nil })
-	if err := InstallFpk(context.Background(), fpkStaged(), 0, nil, nil); err != nil {
+	if err := InstallFpk(context.Background(), fpkStaged(), 0, true, nil, nil); err != nil {
 		t.Fatalf("未配置卷应回落默认卷: %v", err)
 	}
 	sp := instSystemParams(t, d.instBody)
@@ -110,7 +110,7 @@ func TestInstallFpk_Unset_MultiVolume_HonestError(t *testing.T) {
 	withDefaultVolumeFn(t, func() (int, error) {
 		return 0, errors.New("系统有 2 个存储卷，无法确定默认安装卷（appcenter-cli default-volume 不可用）")
 	})
-	err := InstallFpk(context.Background(), fpkStaged(), 0, nil, nil)
+	err := InstallFpk(context.Background(), fpkStaged(), 0, true, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "无法确定默认安装卷") {
 		t.Fatalf("多卷未配置应诚实报错，实际: %v", err)
 	}

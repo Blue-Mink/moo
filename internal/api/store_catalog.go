@@ -470,6 +470,11 @@ func (s *Server) buildCatalog(l string) []AppInfo {
 	// applyDedupPolicy 之前（ReleaseURL/Sha256 仍在，且列表瘦身尚未剥字段）。
 	s.applyMirrorFingerprint(out)
 
+	// 真源优先（0.6.611 / B-DEDUP-TRUESOURCE）：必须在溯源字段算完之后、
+	// applyDedupPolicy 之前——把「已装搬运卡」的安装态迁回同版本真源卡，
+	// 否则去重档下真源卡会被 dedupRepClass 阶梯永久隐藏。
+	preferTrueSourceCanonical(out)
+
 	// 详情页信息行兜底（0.6.337）：官网 + 架构两条纯内存补齐（见 detail_fallback_337.go）。
 	applyDetailFallback(out)
 
@@ -1403,6 +1408,12 @@ func applyLineageUpdates(out []AppInfo, policy string, byName map[string]platfor
 			continue // 平台权威（0.6.257），不收社区更新
 		}
 		c := &out[g.canon]
+		// 0.6.593（与 applyUpstreamCorrection 同一条用户实报）：官方规范卡只按
+		// 官方源版本判定更新，不接收同宗跨源目标 —— 官方 key 的更新动作走
+		// 应用中心通道，跨源目标落在这张卡上一定失败。
+		if c.Source == OfficialSourceID {
+			continue
+		}
 		if c.InstalledVersion == "" {
 			continue
 		}
@@ -1709,21 +1720,143 @@ func dedupRepClass(a *AppInfo, arch string) int {
 	if a.Source == OfficialSourceID {
 		return 1
 	}
-	installable := len(a.Archs) == 0
-	for _, x := range a.Archs {
-		if x == arch || x == "all" {
-			installable = true
-			break
-		}
-	}
 	base := 2
-	if !installable {
+	if !installableForArch(a, arch) {
 		base = 4
 	}
 	if a.UpstreamRepo != "" {
 		base++
 	}
 	return base
+}
+
+// installableForArch：本机架构能否安装该卡（源未声明架构视为可装）。
+// 与 dedupRepClass 的阶梯共用同一判定，避免两处口径漂移。
+func installableForArch(a *AppInfo, arch string) bool {
+	if len(a.Archs) == 0 {
+		return true
+	}
+	for _, x := range a.Archs {
+		if x == arch || x == "all" {
+			return true
+		}
+	}
+	return false
+}
+
+// preferTrueSourceCanonical（0.6.611，B-DEDUP-TRUESOURCE）：
+// markInstalledCanonical 只在「已装卡之间」裁决归属，且它跑在溯源之前——
+// 已装卡本身是搬运包时（同 appname、同版本、包体一致的真源卡也在组内），
+// dedupRepClass 阶梯「已装(0) > 可装非搬运(2)」会让搬运卡永远赢，
+// 去重档下真源卡被 Hidden（用户实报「真源被顶掉」）。
+// 这里补一档，把安装态迁给真源卡，仅当日志全部对得上：
+//
+//	· 当前规范卡是搬运卡（UpstreamRepo != ""）
+//	· 组内存在真源卡（UpstreamRepo == ""，且未装）
+//	· 版本一致（LatestVersion == 已装版本）
+//	· 本机架构可装
+//	· sha 兼容（两者都非空时必须相等；任一为空视为无法证伪，放行）
+//
+// 迁移后 dedup 代表卡即真源卡；更新通道同版本，无即时差异。
+func preferTrueSourceCanonical(out []AppInfo) {
+	arch := localArch()
+	groups := make(map[string][]int, len(out))
+	names := make([]string, 0, len(out))
+	for i := range out {
+		n := out[i].AppName
+		if n == "" {
+			continue
+		}
+		if _, ok := groups[n]; !ok {
+			names = append(names, n)
+		}
+		groups[n] = append(groups[n], i)
+	}
+	sort.Strings(names) // 确定性：map 遍历序不进结果
+	for _, n := range names {
+		idxs := groups[n]
+		if len(idxs) < 2 {
+			continue
+		}
+		rep := -1
+		for _, j := range idxs {
+			if out[j].Installed {
+				rep = j
+				break
+			}
+		}
+		if rep < 0 || out[rep].UpstreamRepo == "" {
+			continue
+		}
+		iv := out[rep].InstalledVersion
+		if iv == "" {
+			continue
+		}
+		best := -1
+		for _, j := range idxs {
+			if j == rep {
+				continue
+			}
+			c := &out[j]
+			if c.Installed || c.UpstreamRepo != "" || c.LatestVersion != iv {
+				continue
+			}
+			if !installableForArch(c, arch) {
+				continue
+			}
+			if !shaCompatible(out[rep].Sha256, c.Sha256) {
+				continue
+			}
+			// 多个候选真源卡时按 key 取最小（确定性）
+			if best < 0 || c.Key < out[best].Key {
+				best = j
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		moveInstalledState(&out[rep], &out[best])
+	}
+}
+
+// shaCompatible：包指纹兼容判定（空值 = 源未声明，不据此否决）。
+func shaCompatible(a, b string) bool {
+	if a == "" || b == "" {
+		return true
+	}
+	return strings.EqualFold(a, b)
+}
+
+// moveInstalledState 把已装态（含 daemon 下发的运行态 / Web 入口）从 from 迁到 to；
+// from 回到「未装卡」形态（与 markInstalledCanonical 降级清理同口径）。
+func moveInstalledState(from, to *AppInfo) {
+	to.Installed = true
+	to.InstalledVersion = from.InstalledVersion
+	to.InstalledFPKVer = from.InstalledFPKVer
+	to.Status = from.Status
+	to.StartStop = from.StartStop
+	to.Uninstallable = from.Uninstallable
+	to.InstallVolume = from.InstallVolume
+	to.InstallPath = from.InstallPath
+	to.WebProtocol = from.WebProtocol
+	to.WebURL = from.WebURL
+	to.WebPort = from.WebPort
+	to.WebPath = from.WebPath
+	to.WebOnWebUI = from.WebOnWebUI
+	to.WebServiceName = from.WebServiceName
+	to.HasUpdate = false
+	to.AvailableVersion = ""
+
+	from.Installed = false
+	from.InstalledVersion = ""
+	from.InstalledFPKVer = ""
+	from.Status = ""
+	from.StartStop = nil
+	from.Uninstallable = nil
+	from.HasUpdate = false
+	from.AvailableVersion = ""
+	from.InstallVolume = 0
+	from.InstallPath = ""
 }
 
 // localArch 本机架构（fnpack 约定 x86/arm，同 source.currentArch 语义）。

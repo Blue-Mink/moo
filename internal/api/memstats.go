@@ -40,5 +40,9 @@ func processMemoryStats() map[string]any {
 func (s *Server) aboutMemGet(w http.ResponseWriter, r *http.Request) {
 	// 实时轮询：禁止浏览器/中间层缓存，保证读到的是当前进程快照。
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, processMemoryStats())
+	out := processMemoryStats()
+	// 0.6.580：README 两级缓存占用（条数/字节/重验中），用于验收
+	// 「软过期重验不带来内存增长」；只读内存计数，不触发磁盘/网络。
+	out["readme_cache"] = s.readmeStore().Stats()
+	writeJSON(w, out)
 }

@@ -1,0 +1,48 @@
+name: CI
+
+# 0.6.616（C3）：独立 CI（PR / 手动），**不接** release.yml 的 tag 发布链。
+# 理由：release.yml 的 gate 是 tag/main 发布流程的一部分，往里面加 -race 与
+# 覆盖率门会改变发版路径的时长与失败面（红线：不得改 tag 触发链）。本工作流
+# 只服务「合入前验证」，即使红了也不影响任何 tag 的发布行为。
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-gate:
+    name: Test gate (vet / test / race) + coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js (前端产物供 go:embed 编译)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4
+        with:
+          node-version: 22
+
+      - name: Setup Go
+        uses: actions/setup-go@90ad2b35f69faf97585ad74d28fa006d2739b7af # v5
+        with:
+          go-version-file: 'go.mod'
+
+      # 单一实现入口：与本地 `bash tools/test_gate.sh` 完全同一条命令。
+      # 脚本内部：web/dist 缺失先构建前端 → go vet → go test -shuffle=on
+      # → go test -race（api/pipeline/operation/task）；任一步非 0 即退出。
+      - name: Test gate
+        run: bash tools/test_gate.sh
+
+      - name: Coverage gate（api ≥66.0% / pipeline ≥28.5%，容差 0.5pp）
+        run: python3 tools/coverage_gate.py

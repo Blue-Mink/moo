@@ -28,3 +28,19 @@ func TestDaemonErrorKeepsPlatformMessage(t *testing.T) {
 		t.Fatalf("平台 msg 应优先（10500 走精简格式）: %q", got)
 	}
 }
+
+// 0.6.610：fnOS 1.2.1202 起未签名/自签无效的包会以 10900 拒绝。
+// 必须给中文可读提示，且纳入「确定性拒绝」——否则 WaitTask 会一直等到
+// 平台回收任务，用户只看到「任务结果未知」这种无法行动的文案。
+func TestDaemonErrorHint10900(t *testing.T) {
+	err := &DaemonError{Path: "/rpc/v1/update/task", Code: daemonCodeSignatureConfirmation}
+	msg := err.Error()
+	for _, want := range []string{"10900", "需要签名确认", "应用中心手动安装"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("10900 错误信息缺少 %q: %q", want, msg)
+		}
+	}
+	if !isDeterministicReject(daemonCodeSignatureConfirmation) {
+		t.Fatal("10900 应属确定性拒绝：平台已明确拒绝，不能继续等成 unknown")
+	}
+}

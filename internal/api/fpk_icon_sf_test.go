@@ -87,7 +87,7 @@ func TestNormalizeReadmeCT_326LF(t *testing.T) {
 	}
 	// serveReadme 端到端：body 原样、头已归一。
 	rec := httptest.NewRecorder()
-	serveReadme(rec, []byte("# t"), "text/plain", "")
+	serveReadme(rec, nil, []byte("# t"), "text/plain", "")
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/markdown") {
 		t.Fatalf("serveReadme Content-Type=%q，期望 text/markdown", ct)
 	}

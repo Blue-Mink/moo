@@ -1,11 +1,13 @@
+import { opForApp } from '@/lib/appOpKey';
+import { canCancelOp } from '@/lib/appOpState';
 import React, { useEffect, useRef, useState } from 'react';
 import type { AppInfo, AppOperation } from '../api/client';
-import { availableVersionLabel, installedVersionLabel, appWebUrl, appDownloadLabel, sourceLabel, effectiveMaintainer, descriptionPlainText, hasActiveUpdate } from '../api/client';
+import { availableVersionLabel, installedVersionLabel, appWebUrl, appDownloadLabel, appRoleBadges, appRoleLabel, descriptionPlainText, hasActiveUpdate } from '../api/client';
 import { cn, formatSpeed, formatProgress } from '@/lib/utils';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
 import {
-  Download, Package, X, BellOff, Globe, User, Check, Star, Ban, Copy,
+  Download, Package, BellOff, Globe, User, Check, Star, Ban, Copy,
 } from 'lucide-react';
 import { CheckCircle2, RefreshCw as UpdateIcon, Search } from 'lucide-react';
 // 0.6.342：已停止/启动中 的列表口径（与桌面卡、极简/极光网格共用）
@@ -134,7 +136,7 @@ const AppRowList: React.FC<AppRowListProps> = ({
   return (
     <div className="bg-card rounded-[18px] overflow-hidden border border-white/10 shadow-appstore">
       {shown.map((app, i) => {
-        const operation = appOperations?.get(app.appname);
+        const operation = opForApp(appOperations, app);
         const isInstalled = app.installed;
         // P1-4：命中下架清单的行仍留在列表里，只打标 + 不提供安装/更新
         const hit = !!app.blacklisted;
@@ -271,13 +273,9 @@ const AppRowList: React.FC<AppRowListProps> = ({
                   可点击过滤；长名称在框内换行不截断；
                   官方→飞牛应用中心源、内置→fnos-store/conversun */}
               {(() => {
-                const src = sourceLabel(app);
-                const author = effectiveMaintainer(app);
-                const dist = app.distributor;
-                // 徽章词条已在搜索框（多选叠加）→ 命中徽章渲染选中态（实心 + ✓）
-                const aSrc = !!activeTerms && !!src && activeTerms.includes(src);
-                const aAuth = !!activeTerms && !!author && activeTerms.includes(author);
-                const aDist = !!activeTerms && !!dist && activeTerms.includes(dist);
+                // 0.6.606：源/开发者/发布者同名（忽略大小写与首尾空格）合并为一枚徽章
+                const groups = appRoleBadges(app);
+                const onPick = onSourceFilter || onAuthorFilter || onDistributorFilter;
                 // 0.6.319b：与顶部分类胶囊同款语言——默认中性，筛选选中才变蓝
                 // （不挂 backdrop-blur：行内徽章随列表滚动，模糊=每帧 GPU 成本）
                 // 0.6.319d（用户定稿）：12px+regular+灰色，视觉退居简介之后
@@ -302,39 +300,23 @@ const AppRowList: React.FC<AppRowListProps> = ({
                       {stateLabel}
                     </span>
                     <div className="flex items-start flex-wrap gap-1 min-w-0 mt-0.5">
-                    {src && onSourceFilter && (
-                      <button
-                        onClick={(e) => { e.stopPropagation(); onSourceFilter(src); }}
-                        className={pillCls(aSrc)}
-                        title={aSrc ? `正在筛选「${src}」源 · 点击清除` : `只看「${src}」源的应用`}
-                      >
-                        <Globe className="h-3 w-3 mt-px shrink-0" />
-                        <span className="min-w-0 break-words">{src}</span>
-                        {aSrc && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                      </button>
-                    )}
-                    {author && onAuthorFilter && (
-                      <button
-                        onClick={(e) => { e.stopPropagation(); onAuthorFilter(author); }}
-                        className={pillCls(aAuth)}
-                        title={aAuth ? `正在筛选「${author}」· 点击清除` : `只看「${author}」开发的应用`}
-                      >
-                        <User className="h-3 w-3 mt-px shrink-0" />
-                        <span className="min-w-0 break-words">{author}</span>
-                        {aAuth && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                      </button>
-                    )}
-                    {dist && dist !== author && onDistributorFilter && (
-                      <button
-                        onClick={(e) => { e.stopPropagation(); onDistributorFilter(dist); }}
-                        className={pillCls(aDist)}
-                        title={aDist ? `正在筛选「${dist}」· 点击清除` : `只看「${dist}」发布的应用`}
-                      >
-                        <Package className="h-3 w-3 mt-px shrink-0" />
-                        <span className="min-w-0 break-words">{dist}</span>
-                        {aDist && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                      </button>
-                    )}
+                    {onPick && groups.map(g => {
+                      const active = !!activeTerms && activeTerms.includes(g.name);
+                      return (
+                        <button
+                          key={g.name}
+                          onClick={(e) => { e.stopPropagation(); onPick(g.name); }}
+                          className={pillCls(active)}
+                          title={active ? `正在筛选「${g.name}」· 点击清除` : `只看「${g.name}」（${appRoleLabel(g.roles)}）的应用`}
+                        >
+                          {g.roles.includes('source') && <Globe className="h-3 w-3 mt-px shrink-0" />}
+                          {g.roles.includes('author') && <User className="h-3 w-3 mt-px shrink-0" />}
+                          {g.roles.includes('distributor') && <Package className="h-3 w-3 mt-px shrink-0" />}
+                          <span className="min-w-0 break-words">{g.name}</span>
+                          {active && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
+                        </button>
+                      );
+                    })}
                     </div>
                   </div>
                 );
@@ -346,27 +328,30 @@ const AppRowList: React.FC<AppRowListProps> = ({
                   快闪持续可见；安装阶段每换一次阶段文字闪一次，百分比实时走。 */}
               {operation && (
                 <div className="mt-2">
-                  <div className="relative mb-1 h-4">
+                  <div className="relative mb-1 h-6">
                     <span
                       key={operation.message}
-                      className="stage-flash absolute left-0 top-0 max-w-[70%] truncate text-[11px] leading-4 text-primary"
+                      className="stage-flash absolute left-0 top-0 max-w-[60%] truncate text-[11px] leading-6 text-primary"
                     >
                       {operation.message}
                     </span>
-                    <span className="absolute right-6 top-0 text-[11px] leading-4 tabular-nums text-muted-foreground">
+                    <span className="absolute right-0 top-0 text-[11px] leading-6 tabular-nums text-muted-foreground">
                       {Math.round(operation.progress)}%
                     </span>
-                    {(operation.step === 'downloading' || operation.step === 'pulling') && operation.cancel && (
+                  </div>
+                  {/* 0.6.604（用户令）：取消按钮从进度条上方挪到进度条之后（同排右侧） */}
+                  <div className="flex items-center gap-2">
+                    <Progress value={operation.progress} className="h-1 flex-1" />
+                    {canCancelOp(operation) && (
                       <button
                         onClick={(e) => { e.stopPropagation(); onCancelOp?.(app); }}
-                        className="absolute right-0 top-0 p-1 -m-1 rounded-full text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                        aria-label="取消"
+                        className="shrink-0 h-6 px-2.5 rounded-md border border-border/60 text-[11px] leading-none text-muted-foreground hover:text-destructive hover:border-destructive/50"
+                        aria-label="取消下载" data-testid="cancel-download"
                       >
-                        <X className="h-3.5 w-3.5" />
+                        取消
                       </button>
                     )}
                   </div>
-                  <Progress value={operation.progress} className="h-1" />
                   {operation.step === 'downloading' && (
                     <div className="mt-1 flex justify-end gap-2 text-[10px] tabular-nums text-muted-foreground">
                       {operation.speed != null && operation.speed > 0 && <span>{formatSpeed(operation.speed)}</span>}

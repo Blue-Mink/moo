@@ -242,9 +242,17 @@ func main() {
 	} else {
 		log.Printf("aria2 不可用，下载走内置单连接")
 	}
+	fallbackDL := dataDir + "/downloads"
 	tasks, err := task.NewManager(dlDir, eng)
 	if err != nil {
-		log.Fatalf("下载目录初始化失败: %v", err)
+		// 0.6.617（FnDepot#27）：配置的下载目录不可用（卷未挂载/只读/被同名文件占位）
+		// 时不能整个进程起不来——回退到数据目录，原因留给设置页红字提示。
+		log.Printf("[download] 下载目录 %s 初始化失败（%v），本次回退 %s", dlDir, err, fallbackDL)
+		tasks, err = task.NewManager(fallbackDL, eng)
+		if err != nil {
+			log.Fatalf("下载目录初始化失败（数据目录 %s 亦不可用）: %v", fallbackDL, err)
+		}
+		dlDir = fallbackDL
 	}
 	ops := operation.NewQueue()
 	// 0.6.347：最多 3 个操作并行（安装包下载可并行）；真正的平台操作
@@ -261,6 +269,9 @@ func main() {
 	opsPersist.Save(ops.Snapshot()) // 清掉刚被改写的 running 残留
 	gate := operation.NewGate()
 	pipe := pipeline.New(srcMgr, dataDir+"/staging", dlDir)
+	// 0.6.617：配置的下载目录不可写（卷未挂载/只读/配额满）时回退到数据目录，
+	// 用户至少还能装上；设置页会同时给出红字提示。
+	pipe.SetFallbackDownloads(dataDir + "/downloads")
 	pipe.Engine = eng
 	pipe.Gate = gate
 
@@ -293,6 +304,11 @@ func main() {
 	// 0.6.325：FPK 新装链路透传设置「应用安装位置」的用户卷（实时读 cfg；
 	// 未配置返回 0 → 平台默认卷探测/诚实报错）。
 	pipe.InstallVolumeFn = func() int { return cfg.InstallVolume }
+	// 0.6.613：安装后自动启动（nil = 默认 true；设置页可关）。
+	pipe.StartAfterInstallFn = func() bool {
+		v := cfg.InstallAutoStart
+		return v == nil || *v
+	}
 
 	// 2026-11-26（加固 B2）：OAuth 会话落盘加密 = opt-in（默认关，零体验变化）。
 	// 顺序不能变：注入 sealer → 按配置开启 → 再 LoadSession（已加密的会话
@@ -386,22 +402,21 @@ func main() {
 	// 磁盘 7 天）——对齐 New Store 的加载架构，消除「图标冷瀑布」
 	go srv.StartIconWarm(ctx)
 
-	// 0.6.312 B1/F3：pprof 性能端点——只绑 127.0.0.1（不出本机，零 LAN
-	// 暴露），供内存/CPU 热点分析（此前最大盲区=无量具）。MOO_PPROF_PORT
-	// 可改端口，=0 关闭。
+	// 2026-11-28 安全加固 P1：pprof **默认关闭**（开启方式见 pprof.go 注释：
+	// 环境变量 MOO_PPROF_PORT，或数据目录标记文件 pprof.enable）。始终只绑
+	// 127.0.0.1 —— 回环不是安全边界，故不默认暴露。
 	go func() {
-		port := "38101"
-		if v := os.Getenv("MOO_PPROF_PORT"); v != "" && v != "0" {
-			port = v
-		} else if os.Getenv("MOO_PPROF_PORT") == "0" {
-			return // 显式关闭
-		}
-		ln, lerr := net.Listen("tcp", "127.0.0.1:"+port)
-		if lerr != nil {
-			log.Printf("[pprof] 监听 127.0.0.1:%s 失败: %v", port, lerr)
+		addr, why := pprofEnabled(dataDir)
+		if addr == "" {
+			log.Printf("[pprof] 未监听：%s", why)
 			return
 		}
-		log.Printf("[pprof] 性能端点就绪（仅本机）: http://127.0.0.1:%s/debug/pprof/", port)
+		ln, lerr := net.Listen("tcp", addr)
+		if lerr != nil {
+			log.Printf("[pprof] 监听 %s 失败: %v", addr, lerr)
+			return
+		}
+		log.Printf("[pprof] 性能端点就绪（仅本机；排障完请移除开关）：http://%s/debug/pprof/（%s）", addr, why)
 		_ = http.Serve(ln, nil) // 默认 mux：net/http/pprof 的 index/heap/...
 	}()
 

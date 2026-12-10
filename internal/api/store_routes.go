@@ -826,6 +826,18 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 				continue
 			}
 		}
+		// 0.6.612（用户实报：两个「需手动处理」的更新每天循环）：官方 cloud 升级
+		// 会弹旧包的卸载向导（保留/删除数据）。无人值守没人回答，平台必以 10392
+		// 失败并回收任务记录，调用方只能看到「结果未知」。先探向导，命中直接跳过
+		// 并交人工——不下载、不建任务，也不刷平台 error.log。
+		if miss := uninstallWizardSkipFields(ctx, j.official, j.appName); len(miss) > 0 {
+			skipped++
+			skippedNames = append(skippedNames, j.display)
+			s.markAutoUpdateSkip(j.appName, j.target, j.sha, autoUpdateSkipReasonUninstallWizard, miss)
+			log.Printf("[auto-update] %s 跳过（升级需在应用中心确认卸载向导：%s），12 小时内不再重试",
+				j.appName, strings.Join(miss, "、"))
+			continue
+		}
 		log.Printf("[auto-update] %s → v%s（%s）开始…", j.appName, j.target, j.source)
 		var stoppedDeps []string
 		var run func(c context.Context, p func(string, float64)) error
@@ -925,6 +937,19 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 			// 归入「需手动处理」并静默 6 小时：不自动重试，提示用户去应用中心
 			// 核对或手动更新。
 			if errors.Is(err, platform.ErrTaskOutcomeUnknown) {
+				// 0.6.612：任务记录被平台回收 ≠ 升级没成功。先回读已装版本，
+				// 已是目标版本就按成功处理，避免「明明升上去了还挂 6h 需人工」。
+				if v, ok := platform.InstalledVersion(ctx, j.appName); ok && compareVersions(v, j.target) == 0 {
+					done++
+					doneNames = append(doneNames, j.display)
+					if len(stoppedDeps) > 0 {
+						depStoppedRows = append(depStoppedRows, autoUpdateDepStopped{App: j.display, Deps: stoppedDeps})
+					}
+					s.invalidateCatalog()
+					s.clearAutoUpdateWizardSkip(j.appName)
+					log.Printf("[auto-update] %s 已更新到 v%s（平台任务记录已回收，按已装版本确认）", j.appName, j.target)
+					continue
+				}
 				skipped++
 				skippedNames = append(skippedNames, j.display)
 				s.invalidateCatalog()
@@ -980,6 +1005,22 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 // 来自 16006「依赖未停用」，正是本功能要处理的人群；向导类失败会由
 // WizardRequiredError 分支记 12h 缓存，依赖类失败记 2h。注意：下载/校验/
 // 磁盘等通用失败仍按 failed 计数（既有行为，本批不改变）。
+// uninstallWizardSkipFields 是官方 cloud 升级前的卸载向导预检（0.6.612）。
+// 返回非空 = 该应用的旧包升级时必须人工回答向导（保留/删除数据），
+// 无人值守必失败，直接跳过。非官方（FPK 通道）不适用：那条路径由平台的
+// manual 安装流程处理，实测同一应用可正常升级。
+// 探测失败 fail-open（返回空），保持原行为，不因 daemon 抖动误拦升级。
+func uninstallWizardSkipFields(ctx context.Context, official bool, appName string) []string {
+	if !official || appName == "" {
+		return nil
+	}
+	miss, err := platform.UninstallWizardRequired(ctx, appName)
+	if err != nil {
+		return nil
+	}
+	return miss
+}
+
 func autoUpdateBlockedReason(appName string, autoFailed map[string]bool, policy string, canStopDeps bool) string {
 	if policy == depPolicyStop && canStopDeps {
 		return ""
@@ -2106,13 +2147,19 @@ func (s *Server) syncSource(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"source": entry})
 		return
 	}
-	if err := s.Src.Refresh(id); err != nil {
+	refreshErr := s.Src.Refresh(id)
+	// 0.6.616（B2）：手动同步的失败/成功都写进该源的可观测状态（last_error），
+	// 让源列表能看出「最后一次手动同步失败了」——此前只有这一条 HTTP 502/SSE。
+	// 只写可观测字段：不推进 fail_streak、不触发自动停用（红线见
+	// source.RecordManualSyncResult 注释）。
+	s.Src.RecordManualSyncResult(id, refreshErr)
+	if refreshErr != nil {
 		var eNoSuch *source.ErrNoSuchSource
-		if errors.As(err, &eNoSuch) {
-			writeErr(w, http.StatusNotFound, err)
+		if errors.As(refreshErr, &eNoSuch) {
+			writeErr(w, http.StatusNotFound, refreshErr)
 			return
 		}
-		writeErr(w, http.StatusBadGateway, err)
+		writeErr(w, http.StatusBadGateway, refreshErr)
 		return
 	}
 	s.invalidateCatalog()
@@ -2248,12 +2295,57 @@ func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
 
 // ---- 设置 / 加速源 ----
 
+// installAutoStart 返回设置「安装后自动启动」（0.6.613；nil = 默认 true）。
+func (s *Server) installAutoStart() bool {
+	v := s.cfg().InstallAutoStart
+	return v == nil || *v
+}
+
+// downloadDirWritableProbe 实测目录可写（建目录 + 临时文件），只用于设置页提示。
+func downloadDirWritableProbe(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("目录为空")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".moo-write-test-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
+// downloadDirProbe 探测当前生效的 FPK 下载目录是否可写（0.6.617；60s 缓存）。
+// 返回 false 时安装仍可进行——pipeline 会自动回退到数据目录 downloads。
+func (s *Server) downloadDirProbe() (bool, string) {
+	dir := strings.TrimSpace(s.cfg().DownloadDir)
+	if dir == "" {
+		dir = defaultDownloadDir()
+	}
+	s.dlProbeMu.Lock()
+	defer s.dlProbeMu.Unlock()
+	if s.dlProbeDir == dir && time.Since(s.dlProbeAt) < time.Minute {
+		return s.dlProbeOK, s.dlProbeErr
+	}
+	ok, msg := true, ""
+	if err := downloadDirWritableProbe(dir); err != nil {
+		ok, msg = false, err.Error()
+	}
+	s.dlProbeDir, s.dlProbeAt, s.dlProbeOK, s.dlProbeErr = dir, time.Now(), ok, msg
+	return ok, msg
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	interval := s.cfg().CheckIntervalHours
 	if interval <= 0 {
 		interval = 24 // 默认值（与前端默认一致）
 	}
 	depWinStart, depWinEnd := autoUpdateDepWindowOf(s.cfg().AutoUpdateWindowStart, s.cfg().AutoUpdateWindowEnd)
+	dlWritable, dlErr := s.downloadDirProbe()
 	set := Settings{
 		CheckIntervalHours: interval,
 		// 0.6.548：依赖策略/白名单/自动停用时段（默认值也要下发，否则前端恒空）。
@@ -2273,7 +2365,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		CustomGitHubMirrors: s.cfg().GitHubCustomMirrors(),
 		CustomDockerMirrors: s.cfg().DockerCustomMirrors(),
 		InstallVolume:       s.cfg().InstallVolume,
+		InstallAutoStart:    s.installAutoStart(),
 		DownloadDir:         s.cfg().DownloadDir,
+		DownloadDirWritable: dlWritable,
+		DownloadDirError:    dlErr,
 		// 0.6.255：面板账号已从设置中彻底移除（官方源 = 纯 OAuth，
 		// 授权时临时输入账号不落地）。以下字段不再下发：
 		// PanelEnabled / PanelUsername / PanelBaseURL / PanelHasPassword / PanelDecryptFailed
@@ -2393,6 +2488,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 「系统默认」自动探测）；1-8=指定卷；越界（负数/>8）整单拒绝。
 		// 此前 `int` + `>0` 守卫让「切回系统默认」永远保存无效（0 被忽略）。
 		InstallVolume *int `json:"install_volume"`
+		// 0.6.613：安装后自动启动；nil=不改动。
+		InstallAutoStart *bool `json:"install_auto_start"`
 		// 0.6.325 H5(F4)：int 一族指针化——nil=未提交不改动；
 		// 0=清除回各自默认（检查间隔 24h、备份周期 7 天、清理周期 1 天，
 		// 生效值由消费方 `<=0` 回落兜底）；越界整单拒绝。
@@ -2580,6 +2677,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.cfg().CustomDockerMirrors = []string{s.cfg().CustomDockerMirror}
 		}
+	}
+	if in.InstallAutoStart != nil {
+		v := *in.InstallAutoStart
+		s.cfg().InstallAutoStart = &v
 	}
 	// 0.6.325 G2：nil=未提交不改动；0=清除回「系统默认」（安装走
 	// DefaultVolume 自动探测）；越界整单拒绝（与 dock_order/log_lines 同风格）。
@@ -3446,9 +3547,109 @@ func checkStatus(st MirrorStat) string {
 
 // ---- FPK 下载缓存 ----
 
-// sourceByAppName 从**已构建**的目录快照取 appname → 源名，供「已下载 FPK」展示/搜索。
+// downloadMeta 0.6.589：FKP 下载来源侧车 <fpk>.meta.json 的内容。
+type downloadMeta struct {
+	AppName string `json:"app_name"`
+	Source  string `json:"source"`
+}
+
+// writeDownloadMeta 尽力而为地写来源侧车（失败不影响下载本身）。
+func writeDownloadMeta(fpkPath, appName, srcName string) {
+	if fpkPath == "" || srcName == "" {
+		return
+	}
+	b, err := json.Marshal(downloadMeta{AppName: appName, Source: srcName})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(fpkPath+".meta.json", b, 0o644)
+}
+
+// readDownloadMeta 读来源侧车；不存在/损坏返回 false。
+func readDownloadMeta(fpkPath string) (downloadMeta, bool) {
+	b, err := os.ReadFile(fpkPath + ".meta.json")
+	if err != nil {
+		return downloadMeta{}, false
+	}
+	var m downloadMeta
+	if err := json.Unmarshal(b, &m); err != nil {
+		return downloadMeta{}, false
+	}
+	return m, m.Source != ""
+}
+
+// srcIndex 是 appname → 源名候选表：精确大小写优先，大小写不敏感仅作回退。
+// 同名多源（magpie：Blue-Mink / zcc050）不能按目录顺序取第一个——那会把
+// zcc050 的包显示成 Blue-Mink（用户实报）。真正的来源由 pickSource 结合
+// 包 manifest 的 distributor 判定。
+type srcIndex struct {
+	exact map[string][]string
+	ci    map[string][]string
+}
+
+func addSrc(list []string, v string) []string {
+	for _, x := range list {
+		if x == v {
+			return list
+		}
+	}
+	return append(list, v)
+}
+
+// candidates 精确 appname 优先；命中为空再走大小写不敏感组。
+func (ix *srcIndex) candidates(name string) []string {
+	if ix == nil || name == "" {
+		return nil
+	}
+	if v := ix.exact[name]; len(v) > 0 {
+		return v
+	}
+	return ix.ci[strings.ToLower(name)]
+}
+
+// pickSource 在候选源里挑出包的真实来源。优先级：
+//  1. 源名 == distributor（包 manifest 的打包者，如 zcc050）
+//  2. 源名末段（`bekafka/FnDepot` → `FnDepot`）== distributor
+//  3. 源名包含 distributor（唯一命中才算）
+//  4. 仅一个候选 → 该候选
+//
+// 都对不上时退回「目录顺序首个候选」——历史包没有来源侧车、manifest 的
+// distributor 又常是打包者昵称（conversun / 尘墨成）而非源名，硬要求匹配会
+// 让整列源名变空（0.6.589 首版实测：168 个包 111 个被清空，属回归）。
+func pickSource(cands []string, distributor string) string {
+	if len(cands) == 0 {
+		return ""
+	}
+	d := strings.TrimSpace(distributor)
+	if d != "" {
+		for _, c := range cands {
+			if strings.EqualFold(c, d) {
+				return c
+			}
+		}
+		for _, c := range cands {
+			if i := strings.LastIndex(c, "/"); i >= 0 && strings.EqualFold(c[i+1:], d) {
+				return c
+			}
+		}
+		var hit []string
+		for _, c := range cands {
+			if strings.Contains(strings.ToLower(c), strings.ToLower(d)) {
+				hit = append(hit, c)
+			}
+		}
+		if len(hit) == 1 {
+			return hit[0]
+		}
+	}
+	// distributor 未知（包尚未解析 / manifest 未写）或与任何源名都不匹配时，
+	// 保持 0.6.588 的行为：取首个候选，避免源名整列变空。
+	return cands[0]
+}
+
+// sourceByAppName 从**已构建**的目录快照取 appname → 源名候选，供「已下载 FPK」展示/搜索。
 // 只读快照：不触发重建（列表接口不该因为一次查询把目录重建拖进来）。
-func (s *Server) sourceByAppName() map[string]string {
+func (s *Server) sourceByAppName() *srcIndex {
 	s.catalogMu.Lock()
 	data := s.catalogData
 	s.catalogMu.Unlock()
@@ -3457,14 +3658,14 @@ func (s *Server) sourceByAppName() map[string]string {
 		// 此时按需构建一次（有缓存，代价可忽略），否则源名恒为空。
 		data = s.cachedCatalog("")
 	}
-	m := make(map[string]string, len(data))
+	m := &srcIndex{exact: make(map[string][]string, len(data)), ci: make(map[string][]string, len(data))}
 	for _, a := range data {
 		if a.AppName == "" || a.Source == "" {
 			continue
 		}
-		if _, ok := m[strings.ToLower(a.AppName)]; !ok {
-			m[strings.ToLower(a.AppName)] = a.Source
-		}
+		m.exact[a.AppName] = addSrc(m.exact[a.AppName], a.Source)
+		k := strings.ToLower(a.AppName)
+		m.ci[k] = addSrc(m.ci[k], a.Source)
 	}
 	return m
 }
@@ -3501,7 +3702,9 @@ func (s *Server) listDownloads(w http.ResponseWriter, r *http.Request) {
 		// 0.6.332 F4：解析在后台进行时标 Parsing，前端据此显示「解析中…」
 		// 而不是首开时整列空白（实测 137 个包首次查询 0 个 display_name）。
 		full := filepath.Join(s.Pipe.Downloads, e.Name())
+		distributor := ""
 		if info, ok := fpkLocalInstance.DisplayFor(full); ok {
+			distributor = info.Distributor
 			if info.DisplayName != "" {
 				f.DisplayName = info.DisplayName
 			}
@@ -3517,11 +3720,20 @@ func (s *Server) listDownloads(w http.ResponseWriter, r *http.Request) {
 		} else if fpkLocalInstance.Pending(full) {
 			f.Parsing = true
 		}
-		// 源名：优先按包内 appname，回退到文件名派生的 appname。
+		// 源名：0.6.589 首选下载时落下的来源侧车（真实来源）；没有侧车
+		// （历史文件/手动上传）才按包内 appname 反查目录。
 		if f.Source == "" {
-			if src := srcByApp[strings.ToLower(f.AppName)]; src != "" {
+			if m, ok := readDownloadMeta(filepath.Join(s.Pipe.Downloads, e.Name())); ok {
+				f.Source = m.Source
+				if f.AppName == "" {
+					f.AppName = m.AppName
+				}
+			}
+		}
+		if f.Source == "" {
+			if src := pickSource(srcByApp.candidates(f.AppName), distributor); src != "" {
 				f.Source = src
-			} else if src := srcByApp[strings.ToLower(appName)]; src != "" {
+			} else if src := pickSource(srcByApp.candidates(appName), distributor); src != "" {
 				f.Source = src
 			}
 		}
@@ -3548,6 +3760,7 @@ func (s *Server) removeDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	_ = os.Remove(filepath.Join(s.Pipe.Downloads, name) + ".meta.json")
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -3746,6 +3959,130 @@ func (s *Server) fpkDownloadWizard(w http.ResponseWriter, r *http.Request) {
 }
 
 // installDownloadSSE 安装已下载缓存里的 FPK（daemon 本地安装）。
+// fpkSignature 是「本地/缓存 FPK 安装前的签名预检」（0.6.651）。
+// 双击 .fpk、拖拽上传或从下载中心点安装前，前端先拿到平台的
+// packageVerification 结论：未签名 / 自签无效 / 无法校验时先弹确认，
+// 用户点「仍要安装」才真正提交安装（与 FnDepot 的口径一致）。
+// 只读：暂存副本用完即删，不保留任何状态。
+func (s *Server) fpkSignature(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("请求体格式错误"))
+		return
+	}
+	var p string
+	var verr error
+	switch {
+	case req.Path != "":
+		p, verr = validateLocalFpkPath(req.Path)
+	case req.Name != "":
+		name := filepath.Base(req.Name)
+		if !isFpk(name) {
+			verr = errors.New("非法文件名")
+			break
+		}
+		p = filepath.Join(s.Pipe.Downloads, name)
+		if _, serr := os.Stat(p); serr != nil {
+			verr = errors.New("缓存文件不存在")
+		}
+	default:
+		verr = errors.New("缺少安装包路径或文件名")
+	}
+	if verr != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": verr.Error()})
+		return
+	}
+	staged, err := platform.StageFpk(r.Context(), p, nil)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	defer platform.RemoveStagedPackage(staged.Path)
+	status, reason, need, serr := platform.InstallSignature(r.Context(), staged)
+	if serr != nil {
+		writeJSON(w, map[string]any{"ok": false, "app_name": staged.AppName,
+			"version": staged.Version, "error": "无法读取签名核验结果"})
+		return
+	}
+	writeJSON(w, map[string]any{
+		"ok": true, "app_name": staged.AppName, "version": staged.Version,
+		"status": status, "reason": reason, "requires_confirmation": need,
+	})
+}
+
+// installPathSSE 按服务端路径安装本地 FPK（0.6.614 B1）。
+// 场景：文件管理器双击 .fpk（平台以 ?path=<绝对路径> 打开 Moo）。
+// 只给管理员用，且路径必须落在存储卷内的常规 .fpk 文件（见 validateLocalFpkPath）。
+func (s *Server) installPathSSE(w http.ResponseWriter, r *http.Request) {
+	f := sseStart(w)
+	raw := r.URL.Query().Get("path")
+	abs, err := validateLocalFpkPath(raw)
+	if err != nil {
+		sseSend(w, f, map[string]any{"step": "error", "error": err.Error()})
+		return
+	}
+	log.Printf("[fpk] 按路径安装: %s", abs)
+	s.installFpkFileSSE(w, f, r, abs)
+}
+
+// validateLocalFpkPath 校验「按服务端路径安装」的入参：
+// 解析软链后必须仍在 /volN 下、确实是常规 .fpk 文件、大小在 1B~512MB。
+// 目的：安装动作会把文件交给平台解包执行脚本，不能允许把 /dev、证书目录或
+// 任意可执行文件当安装包喂进去（即使调用方已是管理员，也避免误操作）。
+func validateLocalFpkPath(raw string) (string, error) {
+	return validateLocalFpkPathIn(raw, "/vol")
+}
+
+// localFpkWithinRoot 判定解析后的路径是否落在允许的根内。
+// root="/vol" 是生产口径：卷是 /vol1、/vol2…（带数字），不能写成前缀 "/vol/"
+// ——否则 "/vol1/…" 反而不匹配（0.6.614 首次部署实测踩到）。
+func localFpkWithinRoot(abs, root string) bool {
+	if root == "/vol" {
+		if len(abs) < 6 || !strings.HasPrefix(abs, "/vol") {
+			return false
+		}
+		// 卷号可以多位（/vol12 也可能存在），要求「/vol」+ 至少一位数字 + "/"。
+		i := 4
+		for i < len(abs) && abs[i] >= '0' && abs[i] <= '9' {
+			i++
+		}
+		return i > 4 && i < len(abs) && abs[i] == '/'
+	}
+	return strings.HasPrefix(abs, strings.TrimSuffix(root, "/")+"/")
+}
+
+// validateLocalFpkPathIn 是 validateLocalFpkPath 的可测版本（rootPrefix 便于单测
+// 用临时目录注入；生产只传 "/vol"）。
+func validateLocalFpkPathIn(raw, rootPrefix string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("缺少安装包路径")
+	}
+	if !filepath.IsAbs(raw) {
+		return "", fmt.Errorf("安装包路径必须是绝对路径")
+	}
+	abs, err := filepath.EvalSymlinks(filepath.Clean(raw))
+	if err != nil {
+		return "", fmt.Errorf("安装包不存在或不可读")
+	}
+	if !localFpkWithinRoot(abs, rootPrefix) {
+		return "", fmt.Errorf("只允许从存储卷（/volN）选择安装包")
+	}
+	if !isFpk(abs) {
+		return "", fmt.Errorf("仅支持 .fpk 安装包")
+	}
+	st, err := os.Stat(abs)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", fmt.Errorf("安装包不是常规文件")
+	}
+	if st.Size() <= 0 || st.Size() > 512<<20 {
+		return "", fmt.Errorf("安装包大小异常（%d 字节）", st.Size())
+	}
+	return abs, nil
+}
+
 func (s *Server) installDownloadSSE(w http.ResponseWriter, r *http.Request) {
 	f := sseStart(w)
 	name := filepath.Base(r.PathValue("name"))
@@ -3795,6 +4132,15 @@ func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *htt
 		sseSend(w, f, map[string]any{"step": "error", "error": msg})
 		return
 	}
+	// 0.6.614：本地/缓存包也把签名核验结论告诉用户——确认动作由 InstallFpk
+	// 内部完成，这里只负责明示，避免「装上了却不知道包签名不通过」。
+	if st, reason, need, serr := platform.InstallSignature(r.Context(), staged); serr == nil && need {
+		msg := fmt.Sprintf("安装包未通过签名校验（%s）", st)
+		if reason != "" {
+			msg += "：" + reason
+		}
+		sseSend(w, f, map[string]any{"step": "stage", "progress": 26, "message": msg + "，按平台要求确认后继续…"})
+	}
 	what := "安装"
 	// 前端可经 ?wizard=[{key,value}] 传向导参数（fpkDownloadWizard 探测后
 	// 用 WizardDialog 收集）；未传时走 AutoFillParams 自动填充。
@@ -3829,7 +4175,7 @@ func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *htt
 		}
 	}
 	sseSend(w, f, map[string]any{"step": "install", "progress": 30, "message": what + " " + appName + "…"})
-	err = platform.InstallStaged(r.Context(), staged, params, s.cfg().InstallVolume, func(frac float64) {
+	err = platform.InstallStaged(r.Context(), staged, params, s.cfg().InstallVolume, s.installAutoStart(), func(frac float64) {
 		// 平台进度可能以千分比上报（2110 = 21.1%），统一归一化为 0-1 比例
 		// （0.6.325 H4：规则抽至 platform.NormalizeProgress，两条安装通道共用）。
 		sseSend(w, f, map[string]any{"step": "install", "progress": 30 + platform.NormalizeProgress(frac)*65, "message": what + "中…"})

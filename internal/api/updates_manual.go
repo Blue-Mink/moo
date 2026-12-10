@@ -30,6 +30,10 @@ func manualReasonLabel(reason string) string {
 	switch reason {
 	case autoUpdateSkipReasonWizard:
 		return "升级需先在界面确认向导"
+	case autoUpdateSkipReasonUninstallWizard:
+		// 0.6.612：平台要求先回答旧包的卸载向导（保留/删除应用数据），
+		// 无人值守升级必失败（10392）；只能到应用中心点升级。
+		return "需在应用中心确认卸载向导后升级"
 	case autoUpdateSkipReasonBlocked:
 		return "平台标记需人工处理（依赖占用等）"
 	case autoUpdateSkipReasonUnknown:
