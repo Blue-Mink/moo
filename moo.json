@@ -1,156 +1,156 @@
 {
- "schema_version": "moo",
- "source_info": {
-  "name": "Moo 应用商店",
-  "homepage": "https://github.com/Blue-Mink/moo",
-  "distributor": "Blue-Mink",
-  "generated_by": "gen-repo-moo-json (github) + 手工裁剪（Moo 自索引 + Moo Mate 条目）",
-  "description": "Moo 生态自索引（含 Moo 应用商店与 Moo Mate 伴侣工具两个条目；155 社区源合并的 437 应用索引已于 2026-10-08 按维护者要求移除，浏览社区应用请在应用内自行添加对应源）。",
-  "updated_at": "2026-11-23T05:05:00+08:00"
- },
- "apps": {
-  "moo": {
-   "display_name": "Moo 应用商店",
-   "app_type": "native",
-   "platform": [
-    "x86",
-    "arm"
-   ],
-   "desc": "飞牛 NAS 上的第三方应用中心：聚合应用浏览 / 安装 / 更新 / 下载；三源同步（官方应用中心 / FnDepot / fnos-apps）、13 领域智能归类；30+ 事件 × 7 渠道通知推送；GitHub 加速与应用内自更新。",
-   "author": "Blue-Mink",
-   "distributor": "Blue-Mink",
-   "homepage": "https://github.com/Blue-Mink/moo",
-   "bug_report_url": "https://github.com/Blue-Mink/moo/issues",
-   "license": "MIT",
-   "releases": {
-    "0.6.666": {
-     "updated_at": "2026-12-12T21:05:08+08:00",
-     "changelog": "**Full Changelog**: https://github.com/Blue-Mink/moo/compare/v0.6.652...v0.6.666",
-     "packages": {
-      "x86": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.666/moo_0.6.666_x86.fpk",
-       "sha256": "41f867892bba0a43f2a4bb9f5f7de33f75ddfcc4b7df2837dedbd068252c01fb",
-       "size": 5802120,
-       "size_mb": 5.53
-      },
-      "arm": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.666/moo_0.6.666_arm.fpk",
-       "sha256": "d42a9d6f8d7259197ba64dc3f5ff7454483e3bfe981838e1efa4c6629e5c7793",
-       "size": 5305403,
-       "size_mb": 5.06
-      }
-     }
-    },
-    "0.6.652": {
-     "updated_at": "2026-12-10T03:10:41+08:00",
-     "changelog": "- 分享海报：详情页「更多 → 分享」生成带二维码的海报（社区应用指项目主页，官方应用生成搜索词），可保存、复制文案、截屏保存\n- 分享海报保存：手机点「保存」直接下载图片，被 App 网关拦截时自动换通道，失败写明原因\n- 安装与卸载：双击或拖入 `.fpk` 本地安装，未签名需确认「仍要安装」；卸载可选保留数据；安装后可按设置自动启动\n- 更新：需手动确认的升级静默 12 小时；社区应用更新补签名确认；更新失败可一键上报；自更新源可配置（默认官方 GitHub）\n- 下载与安装：状态收进头部（进度 + 取消），取消立即生效；详情页不自动关闭、列表不重排、同名卡不串台\n- 界面：README / 更新日志改为底部展开层；大图可上下滑退出；手机输入不自动放大；重复徽章合并\n- 应用源：去重改用「真源优先」，搬运卡不再顶掉上游；支持按源浏览；同步失败写明原因\n- 缓存与稳定性：大 README 后台重验；清理回收孤儿文件；图标缓存有上限；加密异常时只拒绝敏感覆盖；新增 `-race` 门禁",
-     "packages": {
-      "x86": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.652/moo_0.6.652_x86.fpk",
-       "sha256": "24f60fa4ba17d22f06dcd017dde113eeb766a6e310aff56a9ea475e37152ce16",
-       "size": 5777073,
-       "size_mb": 5.51
-      },
-      "arm": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.652/moo_0.6.652_arm.fpk",
-       "sha256": "8e97c3d592a4df3396bf55e6b44deea3a5a23ea8bf474e18822152fa08554df6",
-       "size": 5280511,
-       "size_mb": 5.04
-      }
-     }
-    }
-   },
-   "sha256": "41f867892bba0a43f2a4bb9f5f7de33f75ddfcc4b7df2837dedbd068252c01fb",
-   "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos/ICON.PNG",
-   "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/README.md",
-   "labels": "系统工具",
-   "install_type": "系统空间",
-   "preview_urls": [
-    "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/readme-pc-home.png",
-    "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/readme-pc-settings.png",
-    "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/readme-mobile-2.png"
-   ],
-   "download_count": 0,
-   "first_release_at": "2026-09-26T08:39:41+08:00",
-   "updated_at": "2026-12-12T17:08:37+08:00",
-   "version": "0.6.666",
-   "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.666/moo_0.6.666_x86.fpk",
-   "size": 5802120,
-   "service_port": "38100",
-   "size_mb": 5.53,
-   "changelog": ""
+  "schema_version": "moo",
+  "source_info": {
+    "name": "Moo 应用商店",
+    "homepage": "https://github.com/Blue-Mink/moo",
+    "distributor": "Blue-Mink",
+    "generated_by": "gen-repo-moo-json (github) + 手工裁剪（Moo 自索引 + Moo Mate 条目）",
+    "description": "Moo 生态自索引（含 Moo 应用商店与 Moo Mate 伴侣工具两个条目；155 社区源合并的 437 应用索引已于 2026-10-08 按维护者要求移除，浏览社区应用请在应用内自行添加对应源）。",
+    "updated_at": "2026-11-23T05:05:00+08:00"
   },
-  "moo-mate": {
-   "display_name": "Moo Mate",
-   "app_type": "native",
-   "platform": [
-    "x86",
-    "arm"
-   ],
-   "desc": "Moo 的伴侣工具：粘贴第三方 GitHub 仓库链接，自动发现其中的飞牛应用并生成 moo.json 索引，本机托管、一键加源到 Moo（无需上传 GitHub）；支持仓库目录形态、图标自动补齐、应用日志与数据备份 / 恢复，GitHub Token 自动复用 Moo 的设置。",
-   "author": "Blue-Mink",
-   "distributor": "Blue-Mink",
-   "homepage": "https://github.com/Blue-Mink/moo",
-   "bug_report_url": "https://github.com/Blue-Mink/moo/issues",
-   "license": "MIT",
-   "releases": {
-    "0.2.77": {
-     "updated_at": "2026-12-10T14:48:06+08:00",
-     "changelog": "- 简介文案：统一为「本机托管、一键加源，无需上传 GitHub」，卡片、桌面与包内描述三处一致\n- 默认应用清单：同步上游并新增若干条目，内置版本全部跟到最新\n- README：自托管地址统一转义；上游拉取失败改为短时负缓存，不再反复回源",
-     "packages": {
-      "x86": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.77/moo-mate_0.2.77_x86.fpk",
-       "sha256": "cbaa0b8ee04b0072ecdc6f294f58708bafc816de74210c9f9a10996110b42678",
-       "size": 4084767,
-       "size_mb": 3.9
+  "apps": {
+    "moo": {
+      "display_name": "Moo 应用商店",
+      "app_type": "native",
+      "platform": [
+        "x86",
+        "arm"
+      ],
+      "desc": "飞牛 NAS 上的第三方应用中心：聚合应用浏览 / 安装 / 更新 / 下载；三源同步（官方应用中心 / FnDepot / fnos-apps）、13 领域智能归类；30+ 事件 × 7 渠道通知推送；GitHub 加速与应用内自更新。",
+      "author": "Blue-Mink",
+      "distributor": "Blue-Mink",
+      "homepage": "https://github.com/Blue-Mink/moo",
+      "bug_report_url": "https://github.com/Blue-Mink/moo/issues",
+      "license": "MIT",
+      "releases": {
+        "0.6.666": {
+          "updated_at": "2026-12-12T21:05:08+08:00",
+          "changelog": "- 应用源：同名应用按实际安装来源归属，已装标记、开发者、简介、预览图不再串到别家源；跨源同名安装先确认\n- 应用源：分类扩到 18 类并修正误分类，同名应用跨源一致、按应用数量排序\n- 官方源：详情身份只在版本一致时采用，空字段不再被缓存；支持设备安全访问码，被拦截时给出明确中文提示\n- 详情页：展开后可点「收起」；「已装其他来源」移到同名卡片，版本行不再挂后缀\n- 备份与设置：备份下载改走真实同源地址，手机与 App 内可直接保存到本机\n- 更新：更新完成后「N 个应用需手动处理」提示立即消失",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.666/moo_0.6.666_x86.fpk",
+              "sha256": "41f867892bba0a43f2a4bb9f5f7de33f75ddfcc4b7df2837dedbd068252c01fb",
+              "size": 5802120,
+              "size_mb": 5.53
+            },
+            "arm": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.666/moo_0.6.666_arm.fpk",
+              "sha256": "d42a9d6f8d7259197ba64dc3f5ff7454483e3bfe981838e1efa4c6629e5c7793",
+              "size": 5305403,
+              "size_mb": 5.06
+            }
+          }
+        },
+        "0.6.652": {
+          "updated_at": "2026-12-10T03:10:41+08:00",
+          "changelog": "- 分享海报：详情页「更多 → 分享」生成带二维码的海报（社区应用指项目主页，官方应用生成搜索词），可保存、复制文案、截屏保存\n- 分享海报保存：手机点「保存」直接下载图片，被 App 网关拦截时自动换通道，失败写明原因\n- 安装与卸载：双击或拖入 `.fpk` 本地安装，未签名需确认「仍要安装」；卸载可选保留数据；安装后可按设置自动启动\n- 更新：需手动确认的升级静默 12 小时；社区应用更新补签名确认；更新失败可一键上报；自更新源可配置（默认官方 GitHub）\n- 下载与安装：状态收进头部（进度 + 取消），取消立即生效；详情页不自动关闭、列表不重排、同名卡不串台\n- 界面：README / 更新日志改为底部展开层；大图可上下滑退出；手机输入不自动放大；重复徽章合并\n- 应用源：去重改用「真源优先」，搬运卡不再顶掉上游；支持按源浏览；同步失败写明原因\n- 缓存与稳定性：大 README 后台重验；清理回收孤儿文件；图标缓存有上限；加密异常时只拒绝敏感覆盖；新增 `-race` 门禁",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.652/moo_0.6.652_x86.fpk",
+              "sha256": "24f60fa4ba17d22f06dcd017dde113eeb766a6e310aff56a9ea475e37152ce16",
+              "size": 5777073,
+              "size_mb": 5.51
+            },
+            "arm": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.652/moo_0.6.652_arm.fpk",
+              "sha256": "8e97c3d592a4df3396bf55e6b44deea3a5a23ea8bf474e18822152fa08554df6",
+              "size": 5280511,
+              "size_mb": 5.04
+            }
+          }
+        }
       },
-      "arm": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.77/moo-mate_0.2.77_arm.fpk",
-       "sha256": "1cd5319c1e1c2faa7fb2289bcce9bb8e5c3f03e1ffd3cec93200ca427e07773f",
-       "size": 3699368,
-       "size_mb": 3.53
-      }
-     }
+      "sha256": "41f867892bba0a43f2a4bb9f5f7de33f75ddfcc4b7df2837dedbd068252c01fb",
+      "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos/ICON.PNG",
+      "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/README.md",
+      "labels": "系统工具",
+      "install_type": "系统空间",
+      "preview_urls": [
+        "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/readme-pc-home.png",
+        "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/readme-pc-settings.png",
+        "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/readme-mobile-2.png"
+      ],
+      "download_count": 0,
+      "first_release_at": "2026-09-26T08:39:41+08:00",
+      "updated_at": "2026-12-12T17:08:37+08:00",
+      "version": "0.6.666",
+      "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.666/moo_0.6.666_x86.fpk",
+      "size": 5802120,
+      "service_port": "38100",
+      "size_mb": 5.53,
+      "changelog": ""
     },
-    "0.2.76": {
-     "updated_at": "2026-11-23T08:07:22+08:00",
-     "changelog": "日志：分类前缀 + 同来源折叠 + 连续失败只记 1/10/20 次 + 无更新时 6 小时心跳，日志页不再刷屏\n日志安全：拒绝日志去掉 URL 凭证、压平控制字符并限长；折叠表限长限条目（128/512），换来源刷不爆内存\n加速源与默认清单：兜底源收敛为 10 条实测可用、图标优先走健康表；默认应用清单同步上游（QwenPaw 2.3.0、motrix 2.0.7）",
-     "packages": {
-      "x86": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.76/moo-mate_0.2.76_x86.fpk",
-       "sha256": "a33702b7898718efb3ced6ffdff7f782685285ba4652539b0cf17c16ef9676c4",
-       "size": 4073682,
-       "size_mb": 3.88
+    "moo-mate": {
+      "display_name": "Moo Mate",
+      "app_type": "native",
+      "platform": [
+        "x86",
+        "arm"
+      ],
+      "desc": "Moo 的伴侣工具：粘贴第三方 GitHub 仓库链接，自动发现其中的飞牛应用并生成 moo.json 索引，本机托管、一键加源到 Moo（无需上传 GitHub）；支持仓库目录形态、图标自动补齐、应用日志与数据备份 / 恢复，GitHub Token 自动复用 Moo 的设置。",
+      "author": "Blue-Mink",
+      "distributor": "Blue-Mink",
+      "homepage": "https://github.com/Blue-Mink/moo",
+      "bug_report_url": "https://github.com/Blue-Mink/moo/issues",
+      "license": "MIT",
+      "releases": {
+        "0.2.77": {
+          "updated_at": "2026-12-10T14:48:06+08:00",
+          "changelog": "- 简介文案：统一为「本机托管、一键加源，无需上传 GitHub」，卡片、桌面与包内描述三处一致\n- 默认应用清单：同步上游并新增若干条目，内置版本全部跟到最新\n- README：自托管地址统一转义；上游拉取失败改为短时负缓存，不再反复回源",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.77/moo-mate_0.2.77_x86.fpk",
+              "sha256": "cbaa0b8ee04b0072ecdc6f294f58708bafc816de74210c9f9a10996110b42678",
+              "size": 4084767,
+              "size_mb": 3.9
+            },
+            "arm": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.77/moo-mate_0.2.77_arm.fpk",
+              "sha256": "1cd5319c1e1c2faa7fb2289bcce9bb8e5c3f03e1ffd3cec93200ca427e07773f",
+              "size": 3699368,
+              "size_mb": 3.53
+            }
+          }
+        },
+        "0.2.76": {
+          "updated_at": "2026-11-23T08:07:22+08:00",
+          "changelog": "日志：分类前缀 + 同来源折叠 + 连续失败只记 1/10/20 次 + 无更新时 6 小时心跳，日志页不再刷屏\n日志安全：拒绝日志去掉 URL 凭证、压平控制字符并限长；折叠表限长限条目（128/512），换来源刷不爆内存\n加速源与默认清单：兜底源收敛为 10 条实测可用、图标优先走健康表；默认应用清单同步上游（QwenPaw 2.3.0、motrix 2.0.7）",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.76/moo-mate_0.2.76_x86.fpk",
+              "sha256": "a33702b7898718efb3ced6ffdff7f782685285ba4652539b0cf17c16ef9676c4",
+              "size": 4073682,
+              "size_mb": 3.88
+            },
+            "arm": {
+              "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.76/moo-mate_0.2.76_arm.fpk",
+              "sha256": "169ca7c07c6b8c75391a03d679ea25470cb3f5efe10c6a0929adbe3b3219264f",
+              "size": 3688968,
+              "size_mb": 3.52
+            }
+          }
+        }
       },
-      "arm": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.76/moo-mate_0.2.76_arm.fpk",
-       "sha256": "169ca7c07c6b8c75391a03d679ea25470cb3f5efe10c6a0929adbe3b3219264f",
-       "size": 3688968,
-       "size_mb": 3.52
-      }
-     }
+      "sha256": "cbaa0b8ee04b0072ecdc6f294f58708bafc816de74210c9f9a10996110b42678",
+      "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos-mate/ICON.PNG",
+      "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/cmd/moo-mate/README.md",
+      "labels": "系统工具",
+      "install_type": "系统空间",
+      "download_count": 0,
+      "first_release_at": "2026-10-28T09:29:16+08:00",
+      "updated_at": "2026-12-10T14:48:06+08:00",
+      "version": "0.2.77",
+      "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.77/moo-mate_0.2.77_x86.fpk",
+      "size": 4084767,
+      "service_port": "38108",
+      "size_mb": 3.9,
+      "preview_urls": [
+        "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/mate-pc-list-0260.png",
+        "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/mate-pc-apps-0260.png",
+        "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/mate-pc-settings-0260.png"
+      ],
+      "changelog": ""
     }
-   },
-   "sha256": "cbaa0b8ee04b0072ecdc6f294f58708bafc816de74210c9f9a10996110b42678",
-   "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos-mate/ICON.PNG",
-   "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/cmd/moo-mate/README.md",
-   "labels": "系统工具",
-   "install_type": "系统空间",
-   "download_count": 0,
-   "first_release_at": "2026-10-28T09:29:16+08:00",
-   "updated_at": "2026-12-10T14:48:06+08:00",
-   "version": "0.2.77",
-   "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.77/moo-mate_0.2.77_x86.fpk",
-   "size": 4084767,
-   "service_port": "38108",
-   "size_mb": 3.9,
-   "preview_urls": [
-    "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/mate-pc-list-0260.png",
-    "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/mate-pc-apps-0260.png",
-    "https://raw.githubusercontent.com/Blue-Mink/moo/main/docs/mate-pc-settings-0260.png"
-   ],
-   "changelog": ""
-  }
- },
- "changelog": ""
+  },
+  "changelog": ""
 }
