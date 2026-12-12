@@ -12,6 +12,7 @@ Qwen Code、Codex、Gemini CLI、Cursor、Windsurf、Cline、Copilot、Kiro、Op
 | `skills/fpk-build-to-moo/` | 构建 FPK → 写 moo.json 索引 → 发布到 Moo：构建、验收、协议、生成器、发布卫生 | ✅（自动附带生成器与协议文档） |
 | `skills/ai/` | Moo 应用内 AI 能力技能包（纪律/排障/去重/安全），资料型技能（无脚本） | ✅（资料型） |
 | `skills/moo-app-security-audit/` | 第三方应用安全审核：病毒/木马/恶意脚本、数据破坏、权限面、弱默认口令、攻击面；三层分析 + `fpk_audit.py` | ✅ |
+| `skills/fnos-app-dev/` | 飞牛 fnOS 应用开发桥接：包规范、统一网关/开放 API、fnpack 构建签名、FPK 只读预检（`fpk_preflight.py`） | ✅ |
 
 ## 跨 Agent 安装
 
@@ -39,7 +40,7 @@ sh $S --target skills-dir --dest /path --apply --include-ai   # 额外附带 ai 
 复制时自动排除 `.git/`、`.pushpack*`、`__pycache__/`。
 
 > **每个技能也自带独立安装器**：`skills/<name>/scripts/install.sh`（Windows 另有 `install.ps1`）+ `INSTALL.md`
-> （moo / fpk-build-to-moo / ai / moo-app-security-audit 都有），可脱离本仓库单独分发到任意项目。
+> （moo / fpk-build-to-moo / ai / moo-app-security-audit / fnos-app-dev 都有），可脱离本仓库单独分发到任意项目。
 
 ## 依赖
 
@@ -48,7 +49,7 @@ sh $S --target skills-dir --dest /path --apply --include-ai   # 额外附带 ai 
 | `node` ≥ 18 | `moo/scripts/moo-api.mjs`（API 客户端 / SSE） | 用 `curl` 直接调 API |
 | `curl` | `moo/scripts/moo-health.sh`、手工验证 | 必需 |
 | `jq`（可选） | 健康检查美化输出 | 回退原始 JSON |
-| `python3` | `fpk-build-to-moo/tests/test_docs.py`、`moo-app-security-audit/scripts/*.py`、安装脚本路径解析 | 审核脚本必需，其余为测试/辅助 |
+| `python3` | `fpk-build-to-moo/tests/test_docs.py`、`moo-app-security-audit/scripts/*.py`、`fnos-app-dev/scripts/fpk_preflight.py`、安装脚本路径解析 | 审核/预检脚本必需，其余为测试/辅助 |
 
 ## 配置
 
@@ -87,6 +88,10 @@ skills/
 │   ├── references/               # 评分模型 / 风险模式 / 默认口令 / 检查表 / 报告模板
 │   ├── scripts/                  # fpk_audit.py、supply_chain_compare.py、安装器
 │   └── adapters/                 # codex / hermes / generic / rules 模板
+├── fnos-app-dev/                 # 飞牛开发文档桥接 + FPK 只读预检
+│   ├── SKILL.md / INSTALL.md
+│   ├── reference/                # spec / openapi / build-sign-publish / deploy-cli / doc-map
+│   └── scripts/                  # fpk_preflight.py、install.sh、install.ps1
 └── ai/                           # 应用内 AI 技能包（资料型）
     ├── SKILL.md / INSTALL.md
     ├── manifest.json             # 应用侧同步清单（逐文件 sha256）
