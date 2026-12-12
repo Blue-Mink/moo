@@ -3,4 +3,4 @@
 - [API 文档](https://github.com/Blue-Mink/moo/blob/main/docs/API.md) — 全部 HTTP 端点、请求与响应字段、SSE 与错误码
 - [Moo 使用与诊断技能](https://github.com/Blue-Mink/moo/tree/main/skills/moo) — 给 AI 助手的操作手册与 API 参考
 - [应用安全审核技能](https://github.com/Blue-Mink/moo/tree/main/skills/moo-app-security-audit) — 第三方应用安全体检：病毒/木马、数据破坏、权限面与攻击面
-- [文档与技能下载包](https://github.com/Blue-Mink/moo/raw/main/downloads/moo-docs-skills.zip) — 本卡文档与技能的离线 zip（约 140 KB）
+- [文档与技能下载包](https://github.com/Blue-Mink/moo/raw/main/downloads/moo-docs-skills.zip) — 本卡文档与技能的离线 zip（约 175 KB）

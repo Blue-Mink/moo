@@ -119,7 +119,7 @@ func officialStageHandler(t *testing.T) http.Handler {
 		Cfg: cfg, Src: m, Ops: operation.NewQueue(),
 		Panel: &Panel{
 			listApps: func(context.Context) ([]panel.PanelApp, error) { return apps, nil },
-			detailFn: func(context.Context, string) (*panel.PanelDetail, error) {
+			detailFn: func(context.Context, string, string) (*panel.PanelDetail, error) {
 				return nil, fmt.Errorf("测试：不查官方详情")
 			},
 		},

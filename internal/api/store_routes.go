@@ -250,14 +250,18 @@ func (s *Server) appDetail(w http.ResponseWriter, r *http.Request) {
 	if len(entries) > 1 {
 		a.SameName = entries
 		a.SameNameCount = len(entries)
-		a.InstallConflict = installConflictOf(&a, entries)
 	}
 	// D3（0.6.579）：大小写同名变体——与 same_name 互补（这里只装字面不同的卡）。
 	// 注意不受上面 len>1 限制：D3 的 52 组里绝大多数是「每个字面各 1 张」，
 	// 精确同名组只有 1 条时变体照样要出（否则最典型场景反而看不到提示）。
-	if ci := buildSameNameCIGroup(catalog, a.Key, entries); len(ci) > 0 {
+	ci := buildSameNameCIGroup(catalog, a.Key, entries)
+	if len(ci) > 0 {
 		a.SameNameCI = ci
 	}
+	// 0.6.654：安装冲突按「大小写不敏感全组」判定（与列表 fillListInstallConflicts
+	// 同口径）。此前只看 same_name（字面相同），Magpie(bekafka) 这类变体卡在详情
+	// 也没有 install_conflict ⇒ 点安装绕过跨源确认。
+	applyDetailInstallConflict(&a, entries, ci)
 	writeJSON(w, a)
 }
 
@@ -4219,6 +4223,10 @@ func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *htt
 		return
 	}
 	platform.RemoveStagedPackage(staged.Path)
+	if s.Attr != nil {
+		// 本地 FPK 安装成功：不再有任何「源归属」证据，清掉旧账本。
+		s.Attr.Forget(staged.AppName)
+	}
 	s.invalidateCatalog()
 	sseSend(w, f, map[string]any{"step": "done", "progress": 100, "message": what + "完成"})
 }

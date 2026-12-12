@@ -17,19 +17,22 @@ import (
 // 一应用可多标签）：实用效率 / 开发工具 / 生活服务 / 影音娱乐 / 游戏 /
 // AI / 备份同步 / 摄影摄像 / 驱动(Drive) / 下载。
 // 官方口径要点：网盘工具（OpenList/alist/baidu.netdisk）归备份同步；
-// frpc/frps/监控/容器/堡垒机归开发工具；*arr 归影音娱乐；照片/NVR 归
-// 摄影摄像；阅读/记账/智能家居归生活服务；AdGuardHome/DDNS-GO 等归
-// 实用效率。
+// 官方 tags 的粗口径：frpc/frps/堡垒机归开发工具；*arr 归影音娱乐；
+// 阅读/记账/智能家居归生活服务；AdGuardHome/DDNS-GO 等归实用效率。
+// 0.6.656（A+B）：官方把「监控/容器/数据库/NVR」混在开发工具/摄影摄像里，
+// 实际使用中检索成本高——按主用途再拆出数据库/监控运维/通讯通知/容器
+// 虚拟化/安防监控 5 类，并把「工具/系统工具」从开发工具降为实用效率兜底。
 // fndepot 生态（conversun/fnos-apps 165 应用人工归类）补充官方未覆盖
 // 的域：网络工具（tailscale/frp/mihomo/远程）、媒体自动化（*arr 套件+
-// 字幕）、浏览器——三者按「官方类别不够则新增」原则加入，共 13 类。
+// 字幕）、浏览器——三者按「官方类别不够则新增」原则加入；0.6.656 再补
+// 数据库/监控运维/通讯通知/容器虚拟化/安防监控，共 18 类。
 // 分类哲学与开源社区一致（freedesktop XDG / F-Droid / Google Play）：
 // 按主用途领域归类，技术特征（AI 驱动/自动化实现）不作主依据。
 //
 // 处理顺序（classifyAll，目录组装末尾统一后处理）：
 //  1. 精选表 curatedCategories（官方 372 + conversun 128，官方优先，
 //     跨源同名应用统一归类）→ 直接采用；
-//  2. 源标签 labelCategoryMap（官方 tags / fndepot 中文标签 → 13 键）；
+//  2. 源标签 labelCategoryMap（官方 tags / fndepot 中文标签 → 18 键）；
 //  3. 关键词规则（领域特征词；通用词只匹配名称，简介顺带提及不算）。
 
 var validCategoryKeys = map[string]bool{
@@ -37,6 +40,10 @@ var validCategoryKeys = map[string]bool{
 	"photo": true, "efficiency": true, "devtools": true, "lifestyle": true,
 	"backup": true, "download": true, "network": true, "browser": true,
 	"driver": true,
+	// 0.6.656（A+B 分类细化）：从「开发工具」这个万能桶里拆出的 5 个领域——
+	// 数据库、监控运维、通讯通知、容器虚拟化、安防监控。
+	"database": true, "monitoring": true, "messaging": true,
+	"virtualization": true, "surveillance": true,
 }
 
 // curatedCategories 精选归类表：官方应用中心 372 应用（tags 多标签按
@@ -56,7 +63,7 @@ var curatedCategories = map[string]string{
 	"localai": "ai", "loomyproxy": "ai", "maxkb": "ai",
 	"mtranserver": "ai", "nanobot": "ai", "new-api": "ai",
 	"next-ai-draw-io": "ai", "oc-deploy": "ai", "octopus": "ai",
-	"ollama": "ai", "open-webui": "ai", "openclaw-doc": "ai",
+	"ollama": "ai", "open-webui": "ai", "openclaw-doc": "efficiency",
 	"openvino-ovms": "ai", "picoclaw": "ai", "qoder2api": "ai",
 	"qwenpaw": "ai", "qwenpaw_yuexps": "ai", "sag": "ai",
 	"trim.hermes": "ai", "trim.openclaw": "ai", "waoo": "ai",
@@ -66,12 +73,12 @@ var curatedCategories = map[string]string{
 	"ani-rss": "automation", "auto-bangumi": "automation", "bazarr": "automation",
 	"bililive-go": "automation", "bililivetools": "automation", "chinesesubfinder": "automation",
 	"docker-autobangumi": "automation", "dy.net": "automation", "jackett": "automation",
-	"jellystat": "automation", "lidarr": "automation", "magic-bilisync": "automation",
+	"jellystat": "monitoring", "lidarr": "automation", "magic-bilisync": "download",
 	"medusa": "automation", "metatube": "automation", "mkv-subtitle-translator-fnos": "automation",
 	"moviepilot": "automation", "moviepilot-v2": "automation", "prowlarr": "automation",
 	"qmediasync": "automation", "radarr": "automation", "readarr": "automation",
 	"smartstrm": "automation", "sonarr": "automation", "streamcap": "automation",
-	"suggestarr": "automation", "t3fap-next": "automation", "tautulli": "automation",
+	"suggestarr": "automation", "t3fap-next": "automation", "tautulli": "monitoring",
 	"tinymediamanager": "automation",
 	// browser (7)
 	"chrome-for-testing-yuexps": "browser", "chromium": "browser", "firefox": "browser",
@@ -99,12 +106,12 @@ var curatedCategories = map[string]string{
 	"webcs": "game", "webmc": "game", "whereisfnos": "game",
 	"xiangqi": "game",
 	// photo (18)
-	"cloud-idphoto": "photo", "docker-idphotos": "photo", "easynvr": "photo",
-	"ente": "photo", "frigate": "photo", "fuji-autosave": "photo",
+	"cloud-idphoto": "photo", "docker-idphotos": "photo", "easynvr": "surveillance",
+	"ente": "photo", "frigate": "surveillance", "fuji-autosave": "photo",
 	"immich": "photo", "lite.gallery": "photo", "niupic": "photo",
-	"oldmemories": "photo", "onvif-nvr": "photo", "photomark": "photo",
+	"oldmemories": "photo", "onvif-nvr": "surveillance", "photomark": "photo",
 	"photoprism": "photo", "trim.photos": "photo", "trim.seek": "photo",
-	"vibenvr": "photo", "xiaomi-miloco": "photo", "xiaomi-miloco-plus": "photo",
+	"vibenvr": "surveillance", "xiaomi-miloco": "photo", "xiaomi-miloco-plus": "photo",
 	// media (59)
 	"app.native.flynarwhalserver": "media", "audiodock": "media", "autoproxy": "media",
 	"com.movicloud.fnnas": "media", "danmu-api": "media", "daoliyu.music": "media",
@@ -129,7 +136,7 @@ var curatedCategories = map[string]string{
 	// network (81)
 	"adguardhome": "network", "cf-dns-select": "network", "cftun-ui": "network",
 	"clashlite": "network", "clientlink": "network", "cloudflare-qt": "network",
-	"cloudflared": "network", "com.dustinky.tunnel": "network", "com.istoreos.vm": "network",
+	"cloudflared": "network", "com.dustinky.tunnel": "network", "com.istoreos.vm": "virtualization",
 	"cpolar-native": "network", "ddns-go": "network", "ddnsto": "network",
 	"dns-health": "network", "docker-beyondnetwork": "network", "easytier": "network",
 	"easytier-eui": "network", "easytier-eui.user": "network", "easytier-web": "network",
@@ -170,57 +177,57 @@ var curatedCategories = map[string]string{
 	// download (46)
 	"aellus": "download", "aria2": "download", "aria2-next": "download",
 	"bitcomet": "download", "bitmeteor": "download", "cloud-collection": "download",
-	"cloud-resources": "download", "cloudimgs": "download", "cloudlink-finder": "download",
+	"cloud-resources": "download", "cloudimgs": "photo", "cloudlink-finder": "download",
 	"cloudsaver": "download", "com.dustinky.ipatool": "download", "copyparty": "download",
 	"deen-music-downloader": "download", "docker-iyuuplus": "download", "easydown": "download",
-	"f2media": "download", "filecodebox": "download", "fn-seekbox": "download",
+	"f2media": "download", "filecodebox": "efficiency", "fn-seekbox": "download",
 	"fn_qycs": "download", "fnm3u8": "download", "fnm3u8dl": "download",
-	"fnytdlp": "download", "gopeed": "download", "imageadmin": "download",
-	"localsend-web": "download", "metube": "download", "miyin": "download",
+	"fnytdlp": "download", "gopeed": "download", "imageadmin": "photo",
+	"localsend-web": "network", "metube": "download", "miyin": "download",
 	"motrix": "download", "p2pee": "download", "panhub": "download",
-	"pansou": "download", "peerbanhelper": "download", "pichub": "download",
+	"pansou": "download", "peerbanhelper": "download", "pichub": "photo",
 	"qbittorrent": "download", "qbittorrent-enhanced": "download", "qbittorrent.nox": "download",
 	"qilindrop": "download", "quark-auto-save": "download", "sabnzbd": "download",
 	"savextube": "download", "t3mt": "download", "transmission": "download",
-	"tunegram": "download", "xunlei": "download", "zdir": "download",
+	"tunegram": "download", "xunlei": "download", "zdir": "backup",
 	"zjjx": "download",
 	// devtools (111)
 	"1panel": "devtools", "all.editor": "devtools", "allinssl": "devtools",
 	"app.native.certimate": "devtools", "arcadia": "devtools", "arcane": "devtools",
-	"asdf": "devtools", "bark": "devtools", "beszel": "devtools",
+	"asdf": "devtools", "bark": "messaging", "beszel": "monitoring",
 	"bunjs": "devtools", "certimate": "devtools", "clamav": "devtools",
-	"code.editor": "devtools", "coder-docker": "devtools", "com.dongguaha.vm": "devtools",
-	"com.dustinky.it-tools": "devtools", "com.fnos.dashboard": "devtools", "coolercontrol": "devtools",
+	"code.editor": "devtools", "coder-docker": "devtools", "com.dongguaha.vm": "virtualization",
+	"com.dustinky.it-tools": "devtools", "com.fnos.dashboard": "devtools", "coolercontrol": "driver",
 	"daidai-panel": "devtools", "devpi": "devtools", "docker-baota": "devtools",
-	"docker-copilot": "devtools", "docker-reference": "devtools", "docker-uptime-kuma": "devtools",
+	"docker-copilot": "virtualization", "docker-reference": "devtools", "docker-uptime-kuma": "monitoring",
 	"dpanel": "devtools", "erlang": "devtools", "fn-codeserver": "devtools",
 	"fn-fancontrol": "devtools", "fn-reverseproxy": "devtools", "fn-scheduler": "devtools",
-	"fn-sshd-config": "devtools", "fn-ups-manager": "devtools", "fn-vm-x86": "devtools",
-	"fnmessagebot": "devtools", "fnnas.btrfs.restore": "devtools", "fnos-apps-store": "devtools",
+	"fn-sshd-config": "devtools", "fn-ups-manager": "devtools", "fn-vm-x86": "virtualization",
+	"fnmessagebot": "monitoring", "fnnas.btrfs.restore": "devtools", "fnos-apps-store": "devtools",
 	"fnpackup": "devtools", "forgejo": "devtools", "fpk-dockercopilot": "devtools",
-	"git": "devtools", "gitea": "devtools", "glances": "devtools",
+	"git": "devtools", "gitea": "devtools", "glances": "monitoring",
 	"go-1.24": "devtools", "go-1.26": "devtools", "gocron": "devtools",
-	"golang": "devtools", "gotify": "devtools", "gotty": "devtools",
-	"grafana": "devtools", "grafana.alloy": "devtools", "grafana.loki": "devtools",
-	"hanyemonitor": "devtools", "hashfile": "devtools", "hotify-server": "devtools",
-	"httpsgate": "devtools", "it-tools": "devtools", "iventoy": "devtools",
+	"golang": "devtools", "gotify": "messaging", "gotty": "devtools",
+	"grafana": "monitoring", "grafana.alloy": "monitoring", "grafana.loki": "monitoring",
+	"hanyemonitor": "efficiency", "hashfile": "devtools", "hotify-server": "messaging",
+	"httpsgate": "devtools", "it-tools": "devtools", "iventoy": "virtualization",
 	"java-11-openjdk": "devtools", "java-17-openjdk": "devtools", "java-21-openjdk": "devtools",
-	"jmglink": "devtools", "komari": "devtools", "komari-agent": "devtools",
-	"loki": "devtools", "magicpush": "devtools", "mattermost": "devtools",
+	"jmglink": "devtools", "komari": "monitoring", "komari-agent": "monitoring",
+	"loki": "devtools", "magicpush": "messaging", "mattermost": "messaging",
 	"mcpcat": "devtools", "minio": "devtools", "modernmirror": "devtools",
-	"moo": "devtools", "n8n": "devtools", "netdata": "devtools",
+	"moo": "devtools", "n8n": "devtools", "netdata": "monitoring",
 	"nginx-proxy-manager": "devtools", "nginx-ui": "devtools", "nginxserver": "devtools",
 	"node-red": "devtools", "nodejs_v14": "devtools", "nodejs_v16": "devtools",
 	"nodejs_v18": "devtools", "nodejs_v20": "devtools", "nodejs_v22": "devtools",
-	"nodejs_v24": "devtools", "ntfy": "devtools", "php-runtime": "devtools",
-	"pocket-id": "devtools", "prometheus": "devtools", "prometheus.node_exporter": "devtools",
-	"prometheus.prometheus": "devtools", "python310": "devtools", "python311": "devtools",
+	"nodejs_v24": "devtools", "ntfy": "messaging", "php-runtime": "devtools",
+	"pocket-id": "devtools", "prometheus": "monitoring", "prometheus.node_exporter": "monitoring",
+	"prometheus.prometheus": "monitoring", "python310": "devtools", "python311": "devtools",
 	"python312": "devtools", "python313": "devtools", "python314": "devtools",
 	"python38": "devtools", "python39": "devtools", "qinglong": "devtools",
-	"r1toolbox": "devtools", "rabbitmq": "devtools", "redis": "devtools",
-	"rocketchat": "devtools", "techfunway-sqlite-manage": "devtools", "trim.iscsi": "devtools",
-	"trim.security": "devtools", "trim.vm": "devtools", "ubuntu-xfce": "devtools",
-	"uptime-kuma": "devtools", "visor": "devtools", "vs-code": "devtools",
+	"r1toolbox": "driver", "rabbitmq": "devtools", "redis": "database",
+	"rocketchat": "messaging", "techfunway-sqlite-manage": "database", "trim.iscsi": "devtools",
+	"trim.security": "devtools", "trim.vm": "virtualization", "ubuntu-xfce": "devtools",
+	"uptime-kuma": "monitoring", "visor": "devtools", "vs-code": "devtools",
 	"watchcow": "devtools", "xiaohu-mcpproxy": "devtools", "xiaohu-supervisor": "devtools",
 	// lifestyle (51)
 	"actual-budget": "lifestyle", "anniversary-reminder": "lifestyle", "audiobookshelf": "lifestyle",
@@ -239,11 +246,11 @@ var curatedCategories = map[string]string{
 	"rewardhub": "lifestyle", "sbti": "lifestyle", "sinong": "lifestyle",
 	"soyue-go": "lifestyle", "suwayomi": "lifestyle", "talebook": "lifestyle",
 	"techfunway-bill": "lifestyle", "techfunway-lottery": "lifestyle", "ting-reader": "lifestyle",
-	"trek": "lifestyle", "vaultwarden": "lifestyle", "zonefoundry-bridge": "lifestyle",
+	"trek": "lifestyle", "vaultwarden": "efficiency", "zonefoundry-bridge": "lifestyle",
 	// efficiency (106)
 	"angemedia": "efficiency", "angevoice": "efficiency", "app.native.mdeditor2": "efficiency",
 	"appflowy": "efficiency", "bestnav": "efficiency", "bili-sync": "efficiency",
-	"cloud-members": "efficiency", "couple-relay-web": "efficiency", "cryptbox": "efficiency",
+	"cloud-members": "efficiency", "couple-relay-web": "messaging", "cryptbox": "efficiency",
 	"dev.xuanran.timetrace": "efficiency", "docker-affine": "efficiency", "docker-halo": "efficiency",
 	"docker-heimdall": "efficiency", "docker-homepage": "efficiency", "docker-qianniuyibang": "efficiency",
 	"docker-siyuan": "efficiency", "docker-wizserver": "efficiency", "docsify": "efficiency",
@@ -252,7 +259,7 @@ var curatedCategories = map[string]string{
 	"feigram": "efficiency", "file-collector": "efficiency", "file-tools": "efficiency",
 	"file.dedupe": "efficiency", "filebrowser": "efficiency", "fileview": "efficiency",
 	"flatnas": "efficiency", "flymail": "efficiency", "fn-memos": "efficiency",
-	"fn_qyzb": "efficiency", "fnchat": "efficiency", "fnnas.jisiyu": "efficiency",
+	"fn_qyzb": "efficiency", "fnchat": "messaging", "fnnas.jisiyu": "efficiency",
 	"fnnas.notes": "efficiency", "fnnas.zdinnav": "efficiency", "fnos-app-shutdown": "efficiency",
 	"glance": "efficiency", "greaterwms": "efficiency", "hand.nas": "efficiency",
 	"homarr": "efficiency", "homepage": "efficiency", "iconstation": "efficiency",
@@ -271,24 +278,126 @@ var curatedCategories = map[string]string{
 	"remindflow": "efficiency", "shop": "efficiency", "siyuan": "efficiency",
 	"stirling-pdf": "efficiency", "stirlingpdf": "efficiency", "sun-panel": "efficiency",
 	"surveyking": "efficiency", "te-searxng": "efficiency", "te-tieniu-memos": "efficiency",
-	"teamspeaker": "efficiency", "teamspeaker6": "efficiency", "techfunway-memo": "efficiency",
+	"teamspeaker": "messaging", "teamspeaker6": "messaging", "techfunway-memo": "efficiency",
 	"techfunway-notepad": "efficiency", "techfunway-reminders": "efficiency", "techfunway.bookmarks": "efficiency",
 	"trim.docs": "efficiency", "trim.preview": "efficiency", "trim.text-editor": "efficiency",
-	"typecho": "efficiency", "vikunja": "efficiency", "vocechat-server": "efficiency",
-	"wechat-on-cloud": "efficiency", "wikijs": "efficiency", "wordmbdy": "efficiency",
+	"typecho": "efficiency", "vikunja": "efficiency", "vocechat-server": "messaging",
+	"wechat-on-cloud": "messaging", "wikijs": "efficiency", "wordmbdy": "efficiency",
 	"xboard": "efficiency",
 	// 跨源描述差异统一（2026-09-26 审计补充）
 	"fntermx": "devtools",  // 终端（个别源简介为 base64 图片垃圾数据）
 	"read":    "lifestyle", // 轻阅读（个别源为 APP 后端变体）
 	// driver (15)
-	"amd-container-toolkit": "driver", "amd.rocm-7.2": "driver", "binder_linux_driver": "driver",
+	"amd-container-toolkit": "virtualization", "amd.rocm-7.2": "driver", "binder_linux_driver": "driver",
 	"fn-aic8800": "driver", "fn-broadcom-sta": "driver", "fn-ntfs3": "driver",
-	"fn-open-vm-tools": "driver", "fn-qemu-ga": "driver", "i915-sriov-dkms_driver": "driver",
-	"ite-it87_driver": "driver", "nvidia-container-toolkit": "driver", "nvidia-driver-580": "driver",
+	"fn-open-vm-tools": "driver", "fn-qemu-ga": "virtualization", "i915-sriov-dkms_driver": "driver",
+	"ite-it87_driver": "driver", "nvidia-container-toolkit": "virtualization", "nvidia-driver-580": "driver",
 	"surface-battery": "driver", "trim.ai-runtime-amd-migraphx": "driver", "trim.ai-runtime-amd-vitisai": "driver",
+	// 0.6.656 A+B：细分领域补录（数据库/监控运维/通讯通知/容器虚拟化/安防监控）
+	// + 精选表纠错（immich-native/fn-photoprism→photo、fn-palworld→game 等）。
+	// database (15)
+	"mysql8": "database", "mariadb12": "database", "fn-mysql_v8": "database", "fn-postgres": "database", "fn-mongo-express": "database", "fn-pgadmin4": "database", "fn-redis-commander": "database", "fnnas_mysql": "database", "fn-dbhub": "database", "artexpg": "database", "asia.xiaoluy.mysql": "database", "asia.xiaoxaio.mongodb": "database", "asia.xiaoxaio.mysql8": "database", "asia.xiaoxaio.mysql9": "database", "asia.xiaoxaio.postgresql": "database",
+	// monitoring (12)
+	"beszel-agent": "monitoring", "fn-beszel": "monitoring", "fn-komari": "monitoring", "fn-monitor": "driver", "fnmonitor": "monitoring", "fnnet-monitor": "monitoring", "fn-power-monitor": "monitoring", "fn-uptime-kuma": "monitoring", "magic-uptimekuma": "monitoring", "fn-zabbix-agent": "monitoring", "fn-zabbix-proxy": "monitoring", "fn-zabbix-server": "monitoring",
+	// messaging (6)
+	"telegram": "messaging", "fn-gotify": "messaging", "fn-ntfy": "messaging", "fn-teamspeak": "messaging", "fn-tailchat": "messaging", "cn.losfer.chat": "messaging",
+	// virtualization (5)
+	"podman": "virtualization", "dockerplus": "virtualization", "autodocker": "virtualization", "app2docker": "virtualization", "com.yi.openwrt": "network",
+	// surveillance (6)
+	"ainvr": "surveillance", "minvr": "surveillance", "mibee-nvr": "surveillance", "cameraimport": "photo", "com.indsvr.invr": "surveillance", "indsvr-invr": "surveillance",
+	// photo (2)
+	"immich-native": "photo", "fn-photoprism": "photo",
+	// game (2)
+	"fn-palworld": "game", "fn-palworld-server-tool": "game",
+	// lifestyle (1)
+	"fn-calibre-web": "lifestyle",
+	// automation (1)
+	"fn-moviepilot": "automation",
+	// efficiency (1)
+	"fn-filebrowser": "efficiency",
+	// 0.6.657 P0 纠错：规则评分/否定规则之外的人工兜底（误判变金标，防回归）
+	"tvheadend":                 "media",
+	"phpmyadmin":                "database",
+	"fn-phpmyadmin":             "database",
+	"fn-adminer":                "database",
+	"fn-affine":                 "efficiency",
+	"blinko":                    "efficiency",
+	"discuz-x5":                 "devtools",
+	"flatcms":                   "devtools",
+	"homeledger":                "lifestyle",
+	"chaimi-ledger":             "lifestyle",
+	"bingwallpaper":             "efficiency",
+	"nps-enhanced":              "network",
+	"com.download.moxyis":       "download",
+	"familyhub":                 "lifestyle",
+	"genealogy":                 "lifestyle",
+	"fn-showdoc":                "efficiency",
+	"fn-changedetectionio":      "monitoring",
+	"fn-hermes-agent":           "ai",
+	"zxdesk":                    "efficiency",
+	"fnblackboard":              "lifestyle",
+	"r1-frontscreen":            "driver",
+	"dianciniu":                 "download",
+	"live-notifier":             "messaging",
+	"magic-fnmessagebot":        "monitoring",
+	"hostmon":                   "monitoring",
+	"netwatch":                  "network",
+	"vnt2s":                     "network",
+	"fn-knock":                  "network",
+	"fnswitch":                  "network",
+	"lenovo_oled_panel_control": "driver",
+	"pbs-cli":                   "backup",
+	"shanyu-collection":         "network",
+	"artex":                     "devtools",
+	"artexcn":                   "devtools",
+	"com.yunsho.panel":          "devtools",
+	"oms":                       "devtools",
+	"com.tunefan.fancontrol":    "driver",
+	"fnlogpush":                 "monitoring",
+	// 0.6.657 复核补丁：容器 GPU 工具包/远程桌面/AI 运行时/ERP 等
+	"la-erp":                "efficiency",
+	"fpk-openscreensharing": "network",
+	"bullbench":             "efficiency",
+	// 0.6.658 第二轮复测修正（46 项确认误判 + 3 项跨源统一）
+	"nginx-web":             "devtools",
+	"clash-for-fnos":        "network",
+	"code-server":           "devtools",
+	"vscode":                "devtools",
+	"coder":                 "devtools",
+	"terminal":              "devtools",
+	"fn-terminal":           "devtools",
+	"java-17-openj9":        "devtools",
+	"java-8-openj9":         "devtools",
+	"fpkstudio":             "devtools",
+	"fngroup":               "messaging",
+	"movecar":               "messaging",
+	"douyin_sparkflow":      "messaging",
+	"qyread":                "lifestyle",
+	"qingyi-youzhang":       "lifestyle",
+	"yarr":                  "lifestyle",
+	"lovespace":             "lifestyle",
+	"hechen.yinglu.lanbook": "efficiency",
+	"com.nariz.everywhere":  "efficiency",
+	"omnioffice":            "efficiency",
+	"com.videosorter.app":   "efficiency",
+	"trilium":               "efficiency",
+	"pritime":               "efficiency",
+	"lightschedule":         "efficiency",
+	"momo":                  "photo",
+	"keepbay":               "backup",
+	"cloudreve-v4":          "backup",
+	"qas":                   "download",
+	"douyindl":              "download",
+	"saltline":              "game",
+	"ani-rss-next":          "automation",
+	"faststrm":              "automation",
+	"intel-npu-yolo-ha":     "surveillance",
+	"tomato":                "download",
+	"claudecode":            "ai",
+	"opencode":              "ai",
 }
 
-// labelCategoryMap 源原始标签 → 13 键。官方 tags 与 UI 类别一一对应；
+// labelCategoryMap 源原始标签 → 18 键。官方 tags 与 UI 类别一一对应；
 // fndepot 中文标签按官方领域口径映射。
 var labelCategoryMap = map[string]string{
 	// 官方 10 类（一一对应）
@@ -309,14 +418,43 @@ var labelCategoryMap = map[string]string{
 	"传输": "download", "下载传输": "download",
 	"网络": "network", "浏览器": "browser",
 	"编程开发": "devtools", "编程": "devtools", "开发": "devtools",
-	"工具": "devtools", "系统工具": "devtools", "安全": "devtools",
+	"安全":  "efficiency", // 无独立安全类：杀毒/防护类面板按系统工具口径归实用效率
+	"数据库": "database", "数据库管理": "database", "mysql": "database",
+	"mariadb": "database", "postgres": "database", "postgresql": "database",
+	"mongodb": "database", "redis": "database",
+	"监控": "monitoring", "监控运维": "monitoring", "运维": "monitoring",
+	"监控告警": "monitoring",
+	"通知":   "messaging", "消息推送": "messaging", "推送": "messaging",
+	"即时通讯": "messaging", "通讯": "messaging", "聊天": "messaging",
+	"容器": "virtualization", "容器管理": "virtualization",
+	"虚拟化": "virtualization", "虚拟机": "virtualization",
+	"安防": "surveillance", "视频监控": "surveillance",
+	"监控录像": "surveillance", "摄像头": "surveillance", "nvr": "surveillance",
 	"硬件驱动": "driver",
 	"智能智控": "lifestyle", "教育学习": "lifestyle", "教育": "lifestyle",
 	"学习": "lifestyle", "阅读": "lifestyle", "图书": "lifestyle",
 	"办公": "efficiency", "效率": "efficiency", "内容管理": "efficiency",
 	// conversun 遗留 8 键（旧目录兼容）
-	"system": "devtools", "store": "devtools",
+	"system": "efficiency", "store": "devtools",
 	// 歧义值不映射，交给关键词
+}
+
+// specificLabelCategory 领域特异标签（任意标签位命中即采用）。
+// 只收「一望即知」的领域词，避免把 docker-xxx 这类打包方式误判成容器管理。
+var specificLabelCategory = map[string]string{
+	// 0.6.657：只保留「一望即知」的领域词；数据库/监控/通知/容器/虚拟机这类
+	// 附带功能词不再抢先定案（交给 classifyByRules 评分 + 名称/简介证据）。
+	"数据库": "database", "数据库管理": "database",
+	"mysql": "database", "mariadb": "database", "postgres": "database",
+	"postgresql": "database", "mongodb": "database", "redis": "database",
+	"sqlite": "database",
+	"监控运维":   "monitoring", "监控告警": "monitoring",
+	"通知": "messaging", "消息推送": "messaging", "推送": "messaging",
+	"即时通讯": "messaging", "通讯": "messaging", "聊天": "messaging",
+	"容器": "virtualization", "容器管理": "virtualization",
+	"虚拟化": "virtualization", "虚拟机": "virtualization",
+	"视频监控": "surveillance", "监控录像": "surveillance",
+	"安防": "surveillance", "摄像头": "surveillance", "nvr": "surveillance",
 }
 
 type classifyRule struct {
@@ -333,6 +471,53 @@ type classifyRule struct {
 // devtools 在 lifestyle/efficiency 前（服务器/容器域特征强）；
 // driver 垫底（最专、最少）。
 var classifyRules = []classifyRule{
+	// 0.6.656：五个细分领域放在最前——「监控录像/摄像头」必须先于 photo，
+	// 「数据库/监控/通讯」必须先于 devtools，否则会被万能桶吞掉。
+	{
+		key: "surveillance",
+		strong: []string{
+			"视频监控", "监控录像", "安防监控", "网络摄像机", "摄像头管理",
+			"nvr", "onvif", "cctv", "surveillance", "frigate", "easynvr",
+			"录像机", "监控回放",
+		},
+		namekw: []string{"监控", "摄像", "nvr", "安防"},
+	},
+	{
+		key: "database",
+		strong: []string{
+			"数据库", "mysql", "mariadb", "postgresql", "postgres", "mongodb",
+			"redis", "sqlite", "pgadmin", "phpmyadmin", "数据库管理", "数据库客户端",
+			"dbhub", "redisinsight",
+		},
+		namekw: []string{"数据库", "mysql", "mariadb", "postgres", "mongo", "redis", "sqlite"},
+	},
+	{
+		key: "virtualization",
+		strong: []string{
+			"虚拟机管理", "虚拟化管理", "容器管理", "虚拟化平台", "qemu",
+			"kvm", "lxd", "podman", "proxmox", "istoreos", "openwrt",
+			"iventoy", "虚拟机镜像",
+		},
+		namewords: []string{"podman", "proxmox", "lxd"},
+	},
+	{
+		key: "monitoring",
+		strong: []string{
+			"监控面板", "监控系统", "运维监控", "服务器监控", "可用性监控",
+			"系统监控", "状态监控", "监控告警", "uptime", "zabbix", "grafana",
+			"prometheus", "netdata", "beszel", "komari", "告警平台",
+		},
+		namekw: []string{"监控", "monitor"},
+	},
+	{
+		key: "messaging",
+		strong: []string{
+			"消息推送", "推送服务", "通知服务", "即时通讯", "聊天服务器",
+			"聊天室", "团队协作", "bark", "gotify", "ntfy", "teamspeak",
+			"vocechat", "mattermost", "rocketchat", "telegram",
+		},
+		namekw: []string{"通知", "推送", "聊天", "通讯"},
+	},
 	{
 		key: "ai",
 		strong: []string{
@@ -522,52 +707,22 @@ func wordRe(word string) *regexp.Regexp {
 // 2026-09-26 审计结论：fndepot 第三方源的标签由仓库作者随手打（常整库一个
 // 标签），不可信；官方/conversun 应用已全部进精选表，标签仅对未知应用兜底。
 func classifyApp(appName, displayName, desc, rawCategory string) string {
-	// 防护：部分 fndepot 源把 base64 图片当简介（长串字母数字会随机撞上
-	// 身份词），截取到 <img data-uri 之前
-	if i := strings.Index(desc, "<img src='data:"); i >= 0 {
-		desc = desc[:i]
-	}
-	name := strings.ToLower(strings.TrimSpace(appName + " " + displayName))
-	text := strings.ToLower(strings.TrimSpace(appName + " " + displayName + " " + desc))
-	// 第一遍：产品身份词（命中即定，不受规则顺序影响）
-	for _, id := range identityKeywords {
-		for _, kw := range id.kw {
-			if strings.Contains(text, kw) {
-				return id.key
-			}
-		}
-	}
-	for _, rule := range classifyRules {
-		for _, kw := range rule.strong {
-			if strings.Contains(text, kw) {
-				return rule.key
-			}
-		}
-		for _, w := range rule.words {
-			if wordRe(w).MatchString(text) {
-				return rule.key
-			}
-		}
-		for _, kw := range rule.namekw {
-			if strings.Contains(name, kw) {
-				return rule.key
-			}
-		}
-		for _, w := range rule.namewords {
-			if wordRe(w).MatchString(name) {
-				return rule.key
-			}
-		}
+	// 0.6.657：先走加权评分（身份词 vs 语境词，见 classify_score.go）。
+	// 评分弃权时才回退源标签，避免「数据库/通知/监控」等附带功能词直接定案。
+	if c := classifyByRules(appName, displayName, desc, rawCategory); c != "" {
+		return c
 	}
 	// 关键词无法判定时，回退源标签（仅对未收录精选表的未知应用生效）
 	if c, ok := labelCategoryMap[strings.TrimSpace(rawCategory)]; ok {
 		return c
 	}
-	return ""
+	// 0.6.657：评分与标签都判不出时统一落「实用效率」——官方口径里它就是
+	// 兜底类别；此前返回空会让这些卡在分类筛选里彻底消失（3083 卡曾出现 122 张）。
+	return "efficiency"
 }
 
 // classifyAll 目录组装末尾的统一后处理：
-// 精选表（官方+conversun 人工归类）最高优先级跨源统一；有效 13 键保留；
+// 精选表（官方+conversun 人工归类）最高优先级跨源统一；有效 18 键保留；
 // 其余走 标签映射 → 关键词 归类。
 func classifyAll(out []AppInfo) {
 	for i := range out {
@@ -581,4 +736,67 @@ func classifyAll(out []AppInfo) {
 		}
 		ai.Category = classifyApp(ai.AppName, ai.DisplayName, ai.Description, ai.Category)
 	}
+	unifyAppCategories(out)
+}
+
+// unifyAppCategories 0.6.658：同一个应用被多个源收录时，按 appname 统一分类，
+// 避免同名卡在筛选里分属两类。取多数票；平票优先非「实用效率」、再取简介最长的
+// 那张卡、最后按字典序固定，保证多轮同步结果稳定。
+func unifyAppCategories(apps []AppInfo) {
+	type group struct {
+		votes   map[string]int
+		longest string
+		maxLen  int
+	}
+	groups := map[string]*group{}
+	for i := range apps {
+		a := &apps[i]
+		if a.Category == "" {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(a.AppName))
+		g := groups[k]
+		if g == nil {
+			g = &group{votes: map[string]int{}}
+			groups[k] = g
+		}
+		g.votes[a.Category]++
+		if n := len(normClassText(a.Description)); n > g.maxLen {
+			g.maxLen = n
+			g.longest = a.Category
+		}
+	}
+	for i := range apps {
+		a := &apps[i]
+		g := groups[strings.ToLower(strings.TrimSpace(a.AppName))]
+		if g == nil || len(g.votes) < 2 {
+			continue
+		}
+		best, bestN := "", -1
+		for c, n := range g.votes {
+			if n > bestN || (n == bestN && preferUnified(c, best, g.longest)) {
+				best, bestN = c, n
+			}
+		}
+		a.Category = best
+	}
+}
+
+func preferUnified(c, cur, longest string) bool {
+	if cur == "" {
+		return true
+	}
+	if c == "efficiency" && cur != "efficiency" {
+		return false
+	}
+	if cur == "efficiency" && c != "efficiency" {
+		return true
+	}
+	if c == longest && cur != longest {
+		return true
+	}
+	if cur == longest && c != longest {
+		return false
+	}
+	return c < cur
 }

@@ -394,7 +394,18 @@ func (c *Client) AppList(ctx context.Context) ([]PanelApp, error) {
 
 // AppDetail fetches one app's detail (description + resolved dependencies).
 func (c *Client) AppDetail(ctx context.Context, appName string) (*PanelDetail, error) {
-	data, err := c.doJSON(ctx, http.MethodGet, "/app-center/v1/app/detail", url.Values{"appName": {appName}, "language": {lang.From(ctx)}}, nil)
+	return c.AppDetailAt(ctx, appName, "")
+}
+
+// AppDetailAt 按「应用名 + 指定版本」查询详情。面板对已装应用会优先返回
+// **已装包**记录（同 appName 的商店条目拿不到），带上版本参数才能命中
+// 商店条目本身（0.6.660：官方卡身份串源根因）。
+func (c *Client) AppDetailAt(ctx context.Context, appName, version string) (*PanelDetail, error) {
+	q := url.Values{"appName": {appName}, "language": {lang.From(ctx)}}
+	if v := strings.TrimSpace(version); v != "" {
+		q.Set("version", v)
+	}
+	data, err := c.doJSON(ctx, http.MethodGet, "/app-center/v1/app/detail", q, nil)
 	if err != nil {
 		return nil, err
 	}

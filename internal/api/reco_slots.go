@@ -131,7 +131,7 @@ func snapshotAppInfo(snap *reco.Snapshot) AppInfo {
 		Platform:       "fnos",
 	}
 	// 分类后处理与目录组装末尾的 classifyAll 完全同口径（精选表 →
-	// 有效 13 键保留 → 标签映射/关键词归类），保证快照卡与实时卡分类一致。
+	// 有效 18 键保留 → 标签映射/关键词归类），保证快照卡与实时卡分类一致。
 	cat := mapCategory(snap.Labels)
 	if c, ok := curatedCategories[strings.ToLower(strings.TrimSpace(snap.AppName))]; ok {
 		cat = c

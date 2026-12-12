@@ -53,11 +53,21 @@ const (
 	ScopeModeFull    = "full"
 	ScopeModeMinimal = "minimal"
 
-	DeviceName      = "Moo"
-	DeviceModel     = "CLI"
-	TokenLifetime   = time.Hour
-	RefreshWindow   = 60 * time.Second // 临期刷新阈值
-	sessionFilePerm = 0o600
+	DeviceName  = "Moo"
+	DeviceModel = "CLI"
+
+	// 设备安全访问码契约（实证来源：fnos-cli 0.7.0 二进制常量 + reference/oauth.md）：
+	// token/refresh 响应 JSON 字段 x_access_code（值已编码，原样使用）；
+	// 受保护请求带 x-access-code + x-access-source: app，且不发送 x-device-id；
+	// 响应头 x-trim-safe-code-challenge 表示被设备安全码策略拦截，不得触发 OAuth 刷新。
+	accessCodeField         = "x_access_code"
+	accessCodeHeader        = "x-access-code"
+	accessSourceHeader      = "x-access-source"
+	accessSourceAppValue    = "app"
+	safeCodeChallengeHeader = "x-trim-safe-code-challenge"
+	TokenLifetime           = time.Hour
+	RefreshWindow           = 60 * time.Second // 临期刷新阈值
+	sessionFilePerm         = 0o600
 	// sessionFileName / sessionTmpName：会话文件与其同目录临时文件。
 	// 临时文件用固定名 + O_EXCL，写完 rename 覆盖正式文件——中途失败
 	// （磁盘满、进程被杀）时正式文件仍是完整的旧内容，不会被截断成半个 JSON。
@@ -105,6 +115,10 @@ type Session struct {
 	ExpiresAt    int64    `json:"expires_at"` // ms
 	Scopes       []string `json:"scopes,omitempty"`
 	UpdatedAt    int64    `json:"updated_at"` // ms
+	// AccessCode 是 fnOS「设备安全访问码」的已编码值（token 响应 x_access_code）。
+	// 非空时所有受保护请求都带 x-access-code + x-access-source: app；
+	// 明确**不**发送 x-device-id（与 fnos-cli 0.7.0 契约一致）。
+	AccessCode string `json:"access_code,omitempty"`
 }
 
 func (s *Session) Valid(now time.Time) bool {
@@ -450,6 +464,8 @@ func (m *Manager) Status(now time.Time) map[string]any {
 		st["expired"] = s.ExpiresAt <= now.UnixMilli()
 		st["expires_at"] = s.ExpiresAt
 		st["scopes"] = s.Scopes
+		// 是否保存了设备安全访问码（只报有无，不回显值；排障用）。
+		st["access_code_saved"] = strings.TrimSpace(s.AccessCode) != ""
 	}
 	if p != nil {
 		st["pending"] = true
@@ -579,44 +595,119 @@ func (m *Manager) Cancel() {
 	m.mu.Unlock()
 }
 
-func (m *Manager) postJSON(ctx context.Context, path string, body any) (map[string]any, error) {
+// cleanAccessCode 校验 token 响应里的设备安全访问码。
+// 值由面板编码后原样回传，这里只做控制字符/长度防线：坏值既发不出 HTTP 头，
+// 也会把日志写脏，宁可在授权阶段就诚实报错。
+func cleanAccessCode(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("设备安全访问码包含控制字符，拒绝使用")
+		}
+	}
+	if len(v) > 512 {
+		return "", fmt.Errorf("设备安全访问码超长（%d 字节），拒绝使用", len(v))
+	}
+	return v, nil
+}
+
+// applyAccessCodeHeaders 给受保护请求补设备安全访问码头（空值 = 未启用，零变化）。
+func applyAccessCodeHeaders(h http.Header, code string) {
+	if strings.TrimSpace(code) == "" {
+		return
+	}
+	h.Set(accessCodeHeader, code)
+	h.Set(accessSourceHeader, accessSourceAppValue)
+}
+
+// safeCodeChallengeError 把 x-trim-safe-code-challenge 响应翻译成可操作错误。
+// 与 fnos-cli 0.7.0 的四类语义对齐：403 策略拒绝 / 429 验证受限 /
+// 503 验证服务不可用 / 401 需要重新授权。
+func safeCodeChallengeError(status int, body []byte) error {
+	switch status {
+	case http.StatusForbidden:
+		return fmt.Errorf("设备安全访问码被拒绝或暂时封禁（HTTP 403）：请检查设备安全策略或稍后重试")
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("设备安全访问码验证受限（HTTP 429）：请稍后重试")
+	case http.StatusServiceUnavailable:
+		return fmt.Errorf("设备安全访问码验证服务不可用（HTTP 503）：请稍后重试")
+	case http.StatusUnauthorized:
+		return fmt.Errorf("设备安全访问码缺失或无效（HTTP 401）：请重新授权")
+	}
+	return fmt.Errorf("设备安全访问码校验拦截（HTTP %d）：请重新授权或完成设备访问码验证（%s）", status, truncate(body, 120))
+}
+
+// httpStatusError 统一非 2xx 的错误文案（429/503/403 给出可操作提示）。
+func httpStatusError(status int, body []byte) error {
+	switch status {
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("请求过于频繁（HTTP 429）：请稍后重试（%s）", truncate(body, 120))
+	case http.StatusServiceUnavailable:
+		return fmt.Errorf("面板服务暂不可用（HTTP 503）：请稍后重试（%s）", truncate(body, 120))
+	case http.StatusForbidden:
+		return fmt.Errorf("面板拒绝请求（HTTP 403）：可能被安全策略拦截（%s）", truncate(body, 120))
+	}
+	return fmt.Errorf("HTTP %d: %s", status, truncate(body, 200))
+}
+
+// postJSON 向面板 POST JSON，返回解析结果与响应头。extraHeaders 为附加请求头
+// （刷新时带设备安全访问码）。响应头用于识别 x-trim-safe-code-challenge。
+
+func (m *Manager) postJSON(ctx context.Context, path string, body any, extraHeaders ...map[string]string) (map[string]any, http.Header, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var resp *http.Response
 	for attempt := 0; attempt < 2; attempt++ {
 		base := m.currentBase()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(b))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		for _, hs := range extraHeaders {
+			for k, v := range hs {
+				req.Header.Set(k, v)
+			}
+		}
 		resp, err = m.httpClientFor(base).Do(req)
 		if err != nil {
 			// 0.6.349：面板端口变了但缓存还没过期 → 强制重解析后重试一次。
 			if attempt == 0 && m.rebase() {
 				continue
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		break
 	}
 	if resp == nil {
-		return nil, fmt.Errorf("面板请求失败")
+		return nil, nil, fmt.Errorf("面板请求失败")
 	}
 	defer resp.Body.Close()
+	hdr := resp.Header
+	if hdr.Get(safeCodeChallengeHeader) != "" {
+		raw, _ := readAll(resp)
+		return nil, hdr, safeCodeChallengeError(resp.StatusCode, raw)
+	}
+	raw, err := readAll(resp)
+	if err != nil {
+		return nil, hdr, err
+	}
 	var out map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("响应解析失败(HTTP %d): %w", resp.StatusCode, err)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, hdr, fmt.Errorf("响应解析失败(HTTP %d): %w", resp.StatusCode, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("HTTP %d: %v", resp.StatusCode, out)
+		return out, hdr, httpStatusError(resp.StatusCode, raw)
 	}
 	if c, _ := out["code"].(float64); c != 0 {
-		return out, fmt.Errorf("code=%v msg=%v", out["code"], out["msg"])
+		return out, hdr, fmt.Errorf("code=%v msg=%v", out["code"], out["msg"])
 	}
-	return out, nil
+	return out, hdr, nil
 }
 
 // looksLikeScopeRejection 判断换 token 失败是否「因为 scope 不被接受」。
@@ -644,7 +735,7 @@ func (m *Manager) CompleteAuthorization(ctx context.Context, code string) error 
 	if p == nil {
 		return fmt.Errorf("没有待完成的授权，请先生成授权链接")
 	}
-	out, err := m.postJSON(ctx, "/oauthapi/third-part/token", map[string]any{
+	out, _, err := m.postJSON(ctx, "/oauthapi/third-part/token", map[string]any{
 		"client_id":     ClientID,
 		"code":          code,
 		"code_verifier": p.Verifier,
@@ -690,11 +781,22 @@ func (m *Manager) CompleteAuthorization(ctx context.Context, code string) error 
 			}
 		}
 	}
+	// 设备安全访问码：token 响应里的 x_access_code（已编码），授权阶段就校验，
+	// 坏值直接失败——否则后续每个受保护请求都会发出非法头。
+	var accessCode string
+	if v, ok := data[accessCodeField].(string); ok && strings.TrimSpace(v) != "" {
+		ac, cerr := cleanAccessCode(v)
+		if cerr != nil {
+			return cerr
+		}
+		accessCode = ac
+	}
 	s := &Session{
 		AccessToken:  at,
 		RefreshToken: rt,
 		ExpiresAt:    exp,
 		Scopes:       scopes,
+		AccessCode:   accessCode,
 		UpdatedAt:    time.Now().UnixMilli(),
 	}
 	m.mu.Lock()
@@ -843,6 +945,9 @@ func (m *Manager) Do(ctx context.Context, method, bizPath string, query url.Valu
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+s.AccessToken)
+		// 设备安全访问码（fnOS 安全访问码开关）：带 x-access-code + x-access-source: app；
+		// 按契约不发送 x-device-id（Moo 本来也不发）。
+		applyAccessCodeHeaders(req.Header, s.AccessCode)
 		resp, err := m.httpClientFor(base).Do(req)
 		if err != nil {
 			// 0.6.349：端口变更 → 重解析再试一次。
@@ -852,10 +957,16 @@ func (m *Manager) Do(ctx context.Context, method, bizPath string, query url.Valu
 			}
 			return nil, err
 		}
+		hdr := resp.Header
 		respBody, err = readAll(resp)
 		resp.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+		// 设备安全访问码挑战：面板可能是 200 挑战页或 401/403/429/503；
+		// 一律走专用错误，且**不得**触发 OAuth 刷新（这不是 token 失效）。
+		if hdr.Get(safeCodeChallengeHeader) != "" {
+			return nil, safeCodeChallengeError(resp.StatusCode, respBody)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && !refreshed {
 			refreshed = true
@@ -869,7 +980,7 @@ func (m *Manager) Do(ctx context.Context, method, bizPath string, query url.Valu
 			continue
 		}
 		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(respBody, 200))
+			return nil, httpStatusError(resp.StatusCode, respBody)
 		}
 		return respBody, nil
 	}
@@ -886,10 +997,15 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	if s == nil || s.RefreshToken == "" {
 		return fmt.Errorf("无 refresh_token，需重新授权")
 	}
-	out, err := m.postJSON(ctx, "/oauthapi/refresh", map[string]any{
+	extra := map[string]string{}
+	if strings.TrimSpace(s.AccessCode) != "" {
+		extra[accessCodeHeader] = s.AccessCode
+		extra[accessSourceHeader] = accessSourceAppValue
+	}
+	out, _, err := m.postJSON(ctx, "/oauthapi/refresh", map[string]any{
 		"client_id":     ClientID,
 		"refresh_token": s.RefreshToken,
-	})
+	}, extra)
 	if err != nil {
 		m.mu.Lock()
 		m.lastErr = "refresh: " + err.Error()
@@ -911,6 +1027,12 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		ns.ExpiresAt = int64(v)
 	} else if v, ok := data["expires_in"].(float64); ok {
 		ns.ExpiresAt = time.Now().UnixMilli() + int64(v)*1000
+	}
+	// 文档口径：refresh 不轮换设备安全码；响应若带回新值才覆盖，否则保留旧值。
+	if v, ok := data[accessCodeField].(string); ok && strings.TrimSpace(v) != "" {
+		if ac, cerr := cleanAccessCode(v); cerr == nil {
+			ns.AccessCode = ac
+		}
 	}
 	ns.UpdatedAt = time.Now().UnixMilli()
 	m.mu.Lock()

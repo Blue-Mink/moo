@@ -270,7 +270,9 @@ func (s *Server) officialRoutes(mux *http.ServeMux, store *officialStore) {
 		writeJSON(w, map[string]any{"total": len(apps), "list": apps})
 	}))
 	mux.HandleFunc("GET /api/official/apps/{name}", s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		detail, err := store.mgr.StoreDetail(r.Context(), r.PathValue("name"))
+		// 0.6.661：可选 version 参数（不带时保持旧行为）；带版本才会命中商店条目
+		// 而不是同名的已装包记录。
+		detail, err := store.mgr.StoreDetail(r.Context(), r.PathValue("name"), r.URL.Query().Get("version"))
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return

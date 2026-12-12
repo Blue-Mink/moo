@@ -29,7 +29,7 @@
 | `sha256` | string | 强烈建议 | 64 位 hex；不匹配拒绝安装 |
 | `size` | number/string | 可选 | **条目级 MB**（`12.3`） |
 | `size_bytes` | number | 可选 | **条目级字节**；与 `size` 同时存在时优先 |
-| `categories` / `labels` / `tags` | string/array | 可选 | 14 个固定分类，第一项=主分类 |
+| `categories` / `labels` / `tags` | string/array | 可选 | 18 个固定分类，第一项=主分类 |
 | `desc` | string | 可选 | 纯文本简介 |
 | `desc_html` | string | 可选 | 富文本；0.6.269+，消毒后渲染，优先于 `desc` |
 | `changelog` | string | 可选 | 本版更新日志；多版本写 `releases.<ver>.changelog` |
@@ -126,7 +126,7 @@
 发布前检查：
 - [ ] `schema_version` 是 `"moo"`；`apps` 键 = manifest `appname`
 - [ ] `download_url` + `sha256` + `size` 三者一致；条目 `size` 是 MB，`packages.*.size` 是字节
-- [ ] `categories` 只取 14 个固定值；第一项是主分类
+- [ ] `categories` 只取 18 个固定值；第一项是主分类
 - [ ] `icon_url`/`preview_urls`/`readme_url` 匿名可达；图标 ≥512
 - [ ] `bug_report_url`/`license`/`min_fnos`/`desc_html` 按需填写
 - [ ] `wizard` 键名与应用安装逻辑一致；真机安装验证

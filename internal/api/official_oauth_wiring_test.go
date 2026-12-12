@@ -80,7 +80,7 @@ func TestWireOAuth_CatalogPreferOAuth(t *testing.T) {
 			atomic.AddInt32(&origCalls, 1)
 			return []panel.PanelApp{{AppName: "homebox", Name: "面板通道应用", Version: "0.1"}}, nil
 		},
-		detailFn: func(ctx context.Context, name string) (*panel.PanelDetail, error) {
+		detailFn: func(ctx context.Context, name, version string) (*panel.PanelDetail, error) {
 			return nil, errors.New("不应走面板详情")
 		},
 		iconCache:   map[string]iconEntry{},
@@ -111,7 +111,7 @@ func TestWireOAuth_CatalogPreferOAuth(t *testing.T) {
 		t.Fatalf("目录里缺少 OAuth 通道条目（apps=%d）", len(apps))
 	}
 	// 描述回填应来自 OAuth 详情（detailFn 已包 OAuth 通道，直接调用验证）
-	d, err := p.detailFn(context.Background(), "trim.media")
+	d, err := p.detailFn(context.Background(), "trim.media", "")
 	if err != nil || d == nil || d.AppDetail.Desc != "OAuth 通道详情" {
 		t.Errorf("detailFn 应走 OAuth 通道: d=%+v err=%v", d, err)
 	}
@@ -128,7 +128,7 @@ func TestWireOAuth_NoSessionNotConnected(t *testing.T) {
 			atomic.AddInt32(&origCalls, 1)
 			return []panel.PanelApp{{AppName: "homebox", Name: "面板通道应用", Version: "0.1"}}, nil
 		},
-		detailFn:    func(ctx context.Context, name string) (*panel.PanelDetail, error) { return nil, nil },
+		detailFn:    func(ctx context.Context, name, version string) (*panel.PanelDetail, error) { return nil, nil },
 		iconCache:   map[string]iconEntry{},
 		detailCache: map[string]detailEntry{},
 	}
@@ -157,7 +157,7 @@ func TestWireOAuth_OAuthFailSurfacesError(t *testing.T) {
 			atomic.AddInt32(&origCalls, 1)
 			return []panel.PanelApp{{AppName: "homebox", Name: "面板通道应用", Version: "0.1"}}, nil
 		},
-		detailFn:    func(ctx context.Context, name string) (*panel.PanelDetail, error) { return nil, nil },
+		detailFn:    func(ctx context.Context, name, version string) (*panel.PanelDetail, error) { return nil, nil },
 		iconCache:   map[string]iconEntry{},
 		detailCache: map[string]detailEntry{},
 	}

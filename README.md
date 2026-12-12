@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Blue-Mink/moo/releases/latest"><img alt="FPK" src="https://img.shields.io/badge/FPK-0.6.652-2563eb?style=flat-square"></a>
+  <a href="https://github.com/Blue-Mink/moo/releases/latest"><img alt="FPK" src="https://img.shields.io/badge/FPK-0.6.666-2563eb?style=flat-square"></a>
   <img alt="Go" src="https://img.shields.io/badge/Go-single_binary-00add8?style=flat-square&logo=go&logoColor=white">
   <img alt="Platform" src="https://img.shields.io/badge/fnOS-x86__64_%7C_arm64-7c3aed?style=flat-square">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-111827?style=flat-square"></a>
@@ -40,7 +40,7 @@
 <p align="center">
   <img src="docs/readme-pc-home.png" width="100%" alt="桌面端主页"/><br/>
   <b>桌面端 · 主页</b><br/>
-  13 个领域分类 chip · 应用网格 · 批量操作与拖拽排序
+  18 个领域分类 chip · 应用网格 · 批量操作与拖拽排序
 </p>
 
 <table>
@@ -58,7 +58,7 @@
 
 | # | 做什么 | 说明 |
 | --- | --- | --- |
-| 1 | [下载 FPK](https://github.com/Blue-Mink/moo/releases/latest) | 当前 `0.6.652` · x86 `24f60fa4ba17d22f06dcd017dde113eeb766a6e310aff56a9ea475e37152ce16`（5.51MB） / arm `8e97c3d592a4df3396bf55e6b44deea3a5a23ea8bf474e18822152fa08554df6`（5.04MB） |
+| 1 | [下载 FPK](https://github.com/Blue-Mink/moo/releases/latest) | 当前 `0.6.666` · x86 `41f867892bba0a43f2a4bb9f5f7de33f75ddfcc4b7df2837dedbd068252c01fb`（5.53MB） / arm `d42a9d6f8d7259197ba64dc3f5ff7454483e3bfe981838e1efa4c6629e5c7793`（5.06MB） |
 | 2 | 应用中心 → 手动安装 | 向导可选 Web 端口（默认 `38100`） |
 | 3 | 面板打开 `/app/moo/` | 统一网关入口，继承面板登录 + 仅管理员 |
 | 4 | （可选）配置推送渠道 | 设置 → 通知设置：企业微信 / 钉钉 / 飞书等 7 种外部渠道 |
@@ -85,7 +85,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | 三源同步 | 飞牛官方应用中心 · FnDepot（V1/V2）· fnos-apps；内置官方精选源清单（一键同步官源清单 / 清理旧清单 / 恢复），去重 / 重命名 / 拖拽排序 |
-| 智能归类 | 13 个领域分类：精选表优先 → 标签映射 → 关键词兜底，官方口径对齐 |
+| 智能归类 | 18 个领域分类：精选表优先 → 标签映射 → 关键词兜底，官方口径对齐 |
 | 通知体系 | 30+ 事件 × 7 外部渠道，内容三档 × 形式按渠道可选；应用内通知恒开、永不漏记 |
 | GitHub 加速 | 多镜像测速自动优选，自更新 / FPK 下载 / 源同步全链路走加速；全挂告警 + 恢复通知 |
 | 应用内自更新 | 平台升级通道就地更新，`@appdata` 数据保留；版本号红点 + 确认框 |
@@ -145,7 +145,7 @@
 flowchart LR
     A["应用中心安装 FPK"] --> B["wizard 选 Web 端口<br/>默认 38100"]
     B --> C["moo-server 仅监听回环<br/>唯一入口：面板网关 /app/moo/"]
-    C --> D["三源同步 + 内置官源清单<br/>13 类智能归类"]
+    C --> D["三源同步 + 内置官源清单<br/>18 类智能归类"]
     D --> E["更新监测 + GitHub 加速<br/>镜像测速自动优选"]
     E --> F["30+ 事件 × 7 渠道<br/>内容三档推送"]
 ```
@@ -200,7 +200,7 @@ go test ./...     # 单元测试
 | [应用介绍（图文）](应用介绍.md) | 面向用户的完整图文手册：逐页功能讲解（Dock 五键 / 七 tab 设置 / 详情 / 向导）+ moo.json 源协议 + FAQ，全部截图为应用内真实界面 | [zip](downloads/moo-doc-intro.zip) |
 | [社区应用规范](docs/COMMUNITY-APP-STANDARDS.md) | 收录底线与红线清单（P1~P12）、权限与隐私、内容与言论要求、上架门槛、下架与申诉流程；争议案件按此处置 | [md](docs/COMMUNITY-APP-STANDARDS.md) |
 | [API 文档](docs/API.md) | 全部 HTTP 端点、请求/响应字段、SSE 事件、鉴权与错误码 | [zip](downloads/moo-doc-api.zip) |
-| [应用源协议](docs/Moo应用源协议.md) | `moo.json` 完整规范：字段全表、13 项固定分类、多版本与 `packages`、版本比较规则、7 份带注释示例、FAQ | [zip](downloads/moo-doc-protocol.zip) |
+| [应用源协议](docs/Moo应用源协议.md) | `moo.json` 完整规范：字段全表、18 项固定分类、多版本与 `packages`、版本比较规则、7 份带注释示例、FAQ | [zip](downloads/moo-doc-protocol.zip) |
 | [邀请新源工具](tools/moo_invite.py) | 邀请上游作者把项目做成 Moo 应用源：`--repo OWNER/REPO` 一条命令搞定——自动读 Release 与包内 `manifest`（appname / 版本 / 架构 / sha256 / 字节数 / 图标 / README 全部自动），产出可直接提交的 `moo.json`、**一键新建预填链接**（新建时作者点开 → Commit 即完成，无需 fork/PR；已有 `moo.json` 则只补版本节点）、邀请 issue 正文与一键开 issue 脚本；Release 不在 GitHub 时用 `--fpk-url` 手工模式 | — |
 | [仓库手册 AGENTS.md](docs/AGENTS.md) | 面向在仓库内工作的 Agent 与维护者：项目速览与目录地图、构建与提交前本地门、部署到 fnOS 的四铁律与回滚、发布顺序、脱敏硬规则、反复踩过的坑 | [zip](downloads/moo-doc-agents.zip) |
 | [使用与诊断技能](skills/moo/) | Agent Skill：四平面核心模型、完整 API 镜像、安装与热替换、安全规则、排障 | [zip](downloads/moo-skill-usage.zip) |
@@ -210,7 +210,7 @@ go test ./...     # 单元测试
 
 > 其余三项随本仓库分发（见 [`skills/`](skills/)），「下载」列为对应资源的单独压缩包（保持原目录结构）。
 
-📦 **[下载「文档与技能」压缩包](downloads/moo-docs-skills.zip)**（约 172 KB）——内容严格对应 Moo 关于页「文档和技能」卡片：`README.md`、`应用介绍.md`、`docs/API.md` 与两个 Agent Skill（`skills/moo`、`skills/moo-app-security-audit`），解压后把 `skills/` 下的目录放进工作区即可被 Agent 识别；配图不打包，见仓库 [`docs/`](docs/)。开发者向的构建 / 发布 / 索引维护材料另见 **[开发者文档压缩包](downloads/moo-devdocs.zip)**。
+📦 **[下载「文档与技能」压缩包](downloads/moo-docs-skills.zip)**（约 175 KB）——内容严格对应 Moo 关于页「文档和技能」卡片：`README.md`、`应用介绍.md`、`docs/API.md` 与两个 Agent Skill（`skills/moo`、`skills/moo-app-security-audit`），解压后把 `skills/` 下的目录放进工作区即可被 Agent 识别；配图不打包，见仓库 [`docs/`](docs/)。开发者向的构建 / 发布 / 索引维护材料另见 **[开发者文档压缩包](downloads/moo-devdocs.zip)**。
 
 ## 开发者须知
 
@@ -222,7 +222,7 @@ go test ./...     # 单元测试
 | [构建并发布到 Moo 技能](skills/fpk-build-to-moo/) | Agent Skill：**从构建 FPK 到发布 Moo 的全流程**——构建与本地验证 → 写 `moo.json` → 放仓库（匿名可达）→ 搜索框自测 → 添加为源与详情页验收 → 版本迭代与发布脱敏 | [zip](downloads/moo-skill-build-export.zip) |
 | [发布到 FnDepot 技能](https://github.com/Blue-Mink/fpk-build-to-fndepot-skill) | Agent Skill：FnDepot V2 协议与上架流程 | [main.zip](https://github.com/Blue-Mink/fpk-build-to-fndepot-skill/archive/refs/heads/main.zip) |
 | [索引维护脚本](tools/update_moo_json.py) | 已有 `moo.json` 的仓库只更新一个应用：读包内 manifest 自动算 sha256 与字节、按 Release 约定拼直链、加/更新 `releases` 节点（默认只留最近 2 版，`--keep 0` 全留），**其余应用逐字节不变**；`--check` 供 CI 复算；默认拒绝把索引写回更旧版本（要补录旧版才加 `--allow-downgrade`）；`--sync-meta` 可选按 manifest 同步显示名 / 简介 / 许可证等字段。附 [维护指南](templates/MOO_JSON_MAINTENANCE.md) 与 [发版自动更新工作流](templates/moo-autoupdate.yml)（预发布不进索引、下载后与 `asset.digest` 逐包对账） | — |
-| [开发者文档下载包](downloads/moo-devdocs.zip) | 本节的离线合集：FPK 构建技能、发布到 Moo 技能、索引维护说明与脚本、自动跟版工作流模板（约 333 KB） | [zip](downloads/moo-devdocs.zip) |
+| [开发者文档下载包](downloads/moo-devdocs.zip) | 本节的离线合集：FPK 构建技能、发布到 Moo 技能、索引维护说明与脚本、自动跟版工作流模板（约 352 KB） | [zip](downloads/moo-devdocs.zip) |
 
 > `fn-fpk-builder` / `fpk-build-to-fndepot` 为独立仓库的技能，克隆到工作区的 `skills/` 目录即可被 Agent 识别（「下载」列为 GitHub 自动归档）；`skills/fpk-build-to-moo` 随本仓库分发。
 

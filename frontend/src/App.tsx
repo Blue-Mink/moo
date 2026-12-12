@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } fr
 import { createPortal } from 'react-dom';
 import { useDebouncedValue, useKeyboardDock, useIsDesktop, useCoarsePointer } from './lib/hooks';
 import { appOpKey, busyOpForApp, opForApp } from './lib/appOpKey';
-import { LayoutGrid, CheckCircle2, RefreshCw, Settings, ChevronsLeft, ChevronsRight, Search, X, Film, ArrowDownToLine, Globe, Loader2, AlertTriangle, CircleX, CircleCheck, WifiOff, Compass, Brain, Clapperboard, Network, ChevronsUpDown, ChevronDown, Gamepad2, Camera, Zap, Code2, Home, Database, Cpu, Star, BellOff, EyeOff, Grid2x2, Sparkles, MousePointer2, Download, Menu } from 'lucide-react';
+import { LayoutGrid, CheckCircle2, RefreshCw, Settings, ChevronsLeft, ChevronsRight, Search, X, Film, ArrowDownToLine, Globe, Loader2, AlertTriangle, CircleX, CircleCheck, WifiOff, Compass, Brain, Clapperboard, Network, ChevronsUpDown, ChevronDown, Gamepad2, Camera, Zap, Code2, Home, Database, Cpu, Star, BellOff, EyeOff, Grid2x2, Sparkles, MousePointer2, Download, Menu, Table2, Server, MessageSquare, Boxes, Cctv } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { Badge } from './components/ui/badge';
@@ -64,7 +64,8 @@ import {
 
 // 分类体系以飞牛官方应用中心为准（实用效率/开发工具/生活服务/影音娱乐/
 // 游戏/AI/备份同步/摄影摄像/驱动/下载），fndepot 生态补充官方未覆盖的
-// 媒体自动化/网络工具/浏览器，共 13 类（见后端 classify.go 注释）。
+// 媒体自动化/网络工具/浏览器 + 数据库/监控运维/通讯通知/容器虚拟化/安防监控，共 18 类
+// （见后端 classify.go 注释）。胶囊顺序按各类当前应用数（热度）降序动态排列。
 const CATEGORIES = [
   { key: 'ai', label: 'AI', icon: Brain },
   { key: 'media', label: '影音娱乐', icon: Film },
@@ -79,6 +80,11 @@ const CATEGORIES = [
   { key: 'network', label: '网络工具', icon: Network },
   { key: 'browser', label: '浏览器', icon: Globe },
   { key: 'driver', label: '驱动', icon: Cpu },
+  { key: 'database', label: '数据库', icon: Table2 },
+  { key: 'monitoring', label: '监控运维', icon: Server },
+  { key: 'messaging', label: '通讯通知', icon: MessageSquare },
+  { key: 'virtualization', label: '容器虚拟化', icon: Boxes },
+  { key: 'surveillance', label: '安防监控', icon: Cctv },
 ] as const;
 
 type CategoryKey = typeof CATEGORIES[number]['key'];
@@ -695,6 +701,13 @@ const App: React.FC = () => {
     };
   }, []);
 
+  // 0.6.664：切到「有更新」页时强制回读「需手动处理」队列（绕过 5 分钟节流）——
+  // 后台自动更新轮次跑完、或去官方应用中心升级后再回到 Moo，都需要这份队列
+  // 与已装版本即时对齐（后端读取时会按已装版本剔除已解决条目）。
+  useEffect(() => {
+    if (activeFilter === 'update_available') void loadManualUpdates(true);
+  }, [activeFilter, loadManualUpdates]);
+
   // 底部 dock / 侧栏切换 tab：记住每个 tab 的滚动位置，切回时恢复
   //（实际滚动容器是 window —— 实测 main 的 overflow-y-auto 不生效，整页随窗口滚动）
   const scrollPosRef = useRef<Record<string, number>>({});
@@ -1217,6 +1230,9 @@ const App: React.FC = () => {
     if (data.step === 'done') {
       setAppOp(key, null);
       loadApps();
+      // 0.6.664（用户实报：更新完「需手动处理」横幅还残留）：操作终态立即
+      // 强制回读队列，不等 5 分钟节流——后端已按已装版本剔除已解决条目。
+      void loadManualUpdates(true);
 
       if (operation === 'uninstall') {
         // 0.6.615：明确告诉用户数据到底删没删（deleteData 只影响这一步，不影响卸载本身）。
@@ -1239,7 +1255,7 @@ const App: React.FC = () => {
       downloaded: data.downloaded,
       total: data.total,
     });
-  }, [setAppOp, loadApps]);
+  }, [setAppOp, loadApps, loadManualUpdates]);
 
   const handleCheck = async () => {
     setChecking(true);
@@ -1944,6 +1960,13 @@ const App: React.FC = () => {
     return acc;
   }, {} as Record<string, number>), [apps]);
 
+  // 0.6.656：分类胶囊按「热度」排序——当前可见应用数降序（数量相同保持原顺序），
+  // 数据随源同步自动刷新，不写死顺序。后端新增分类也无需再手工调位置。
+  const sortedCategories = useMemo(
+    () => [...CATEGORIES].sort((x, y) => (categoryCounts[y.key] ?? 0) - (categoryCounts[x.key] ?? 0)),
+    [categoryCounts],
+  );
+
   // 排序 pill：pill 主体 = 选择全部分类（不变）；右侧 ▾ = 排序菜单（折叠在胶囊里）
   // 0.6.313（用户定稿）：胶囊内「全部」二字删除，pill 只显示当前排序名（随机/A-Z/…）
   const allCategoryPill = (
@@ -2433,7 +2456,7 @@ const App: React.FC = () => {
               <div className="flex gap-2 overflow-x-auto pill-bar">
                 {allCategoryPill}
                 {dedupPill}
-                {CATEGORIES.map(cat => (
+                {sortedCategories.map(cat => (
                   <button
                     key={cat.key}
                     onClick={() => setActiveCategory(prev => prev === cat.key ? null : cat.key)}
@@ -2618,7 +2641,7 @@ const App: React.FC = () => {
                  {dedupPill}
                </div>
                <div className="flex items-center gap-2 overflow-x-auto pill-bar flex-1 min-w-0">
-                 {CATEGORIES.map(cat => (
+                 {sortedCategories.map(cat => (
                    <button
                      key={cat.key}
                      onClick={() => setActiveCategory(prev => prev === cat.key ? null : cat.key)}

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"moo/internal/lang"
 )
@@ -95,10 +96,16 @@ func (m *Manager) StoreList(ctx context.Context) ([]StoreApp, error) {
 }
 
 // StoreDetail 单个应用详情。
-func (m *Manager) StoreDetail(ctx context.Context, appName string) (map[string]any, error) {
+// 0.6.661：带版本查询。面板/官方服务对**已安装**应用优先返回「已装包记录」
+// （version / distributor / desc 都是那个包的元数据），只有带 version 参数
+// 才会命中商店条目本身——不带版本会把官方卡身份串成已装包的发行者。
+func (m *Manager) StoreDetail(ctx context.Context, appName, version string) (map[string]any, error) {
 	q := url.Values{}
 	q.Set("language", lang.From(ctx))
 	q.Set("appName", appName)
+	if v := strings.TrimSpace(version); v != "" {
+		q.Set("version", v)
+	}
 	data, err := m.doGet(ctx, "/app-center/v1/app/detail", q)
 	if err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -415,8 +416,24 @@ func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	if st, serr := f.Stat(); serr == nil {
+		h.Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	}
+	if r.URL.Query().Get("download") == "1" {
+		// 0.6.663（用户实报「下载按钮保存不到本地设备」）：前端原先用 fetch 拿
+		// 字节再转 blob: 下载，而飞牛 App 的 WebView 会静默丢弃 blob:（与 0.6.648
+		// 分享海报同一坑）。改成真实同源 URL + download=1 后，必须用
+		// application/octet-stream 才会被 Android 交给系统下载通道（0.6.638 实证）：
+		// application/json 可能被当可渲染内容直接吞掉。
+		// filename* 带原名（RFC 5987）；备份名本身是 ASCII，filename= 作兜底。
+		h.Set("Content-Type", "application/octet-stream")
+		h.Set("Content-Disposition", `attachment; filename="`+name+`"; filename*=UTF-8''`+rfc5987Escape(name))
+	} else {
+		h.Set("Content-Type", "application/json")
+		h.Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	}
 	_, _ = io.Copy(w, f)
 }
 

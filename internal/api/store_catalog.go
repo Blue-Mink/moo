@@ -454,7 +454,7 @@ func (s *Server) buildCatalog(l string) []AppInfo {
 			upgVer[n] = ia.UpgradeInfo.Version
 		}
 	}
-	markInstalledCanonical(out, upgVer)
+	markInstalledCanonicalWith(out, upgVer, &canonicalPlatformCtx{installed: byName, ledger: s.Attr})
 
 	// 应用溯源（0.6.326）：派生 UpstreamSource/Repo/Version/URL（搬运上游判定）。
 	// 必须在 applyDedupPolicy 之前、且必须在这里——appsResponse 列表瘦身会
@@ -474,6 +474,9 @@ func (s *Server) buildCatalog(l string) []AppInfo {
 	// applyDedupPolicy 之前——把「已装搬运卡」的安装态迁回同版本真源卡，
 	// 否则去重档下真源卡会被 dedupRepClass 阶梯永久隐藏。
 	preferTrueSourceCanonical(out)
+	// 2026-12-11：列表卡也带 install_conflict（此前仅详情有），让网格一键
+	// 安装同样走「跨源覆盖」确认框，堵住官方卡静默降级覆盖社区安装。
+	fillListInstallConflicts(out)
 
 	// 详情页信息行兜底（0.6.337）：官网 + 架构两条纯内存补齐（见 detail_fallback_337.go）。
 	applyDetailFallback(out)
@@ -555,8 +558,10 @@ func (s *Server) buildCatalog(l string) []AppInfo {
 //
 // 新契约：官方条目不再改写/吞并任何社区卡，而是自建一张 fnos-official 卡；
 // 同名社区卡原样保留（源徽章、版本、安装通道各自自洽——官方卡走面板通道，
-// 社区卡走 FPK 通道）。官方卡缺简介/开发者/发布者时从同名社区卡回填
-// （面板 app/list 不带这些字段，详情回填是异步的，回填完成前不能空白）；
+// 社区卡走 FPK 通道）。官方卡缺简介时可从**同版本**同名社区卡回填
+// （面板 app/list 不带描述，详情回填是异步的，回填完成前不能空白）；
+// 0.6.659 起身份字段（开发者/发布者）不再从社区卡借——同名不同源常是别人的
+// fork，借身份会把发行者串到官方目录卡上。
 // 官方卡按 appname 复用 daemon 安装态，供 markInstalledCanonical 选为已装
 // 代表卡（该函数优先官方卡），社区同名卡随即降级为未装。
 //
@@ -584,14 +589,25 @@ func mergeOfficialCards(out []AppInfo, official []AppInfo, byName map[string]pla
 		}
 	}
 
-	// 社区卡捐赠者：同名里**字段最全**的一张（只借展示字段，不借版本/包）。
+	// 社区卡捐赠者（0.6.659）：**只借描述，且必须同版本**。
+	// 身份字段（maintainer/developer/distributor 及其 URL）一律不借——同名
+	// 不同源常常是别人的 fork 或同名的另一个应用，借过来就把别人的发行者
+	// 身份挂到官方目录卡上（magpie 实测：官方卡写着 Blue-Mink 发行）。
+	// 描述同理：老版本卡的简介不能冒充新版本，只有 donor 版本与官方目录版本
+	// 严格相等时才可借（donor 必须带版本）。
+	offVer := make(map[string]string, len(official))
+	for i := range official {
+		if _, ok := offVer[official[i].AppName]; !ok {
+			offVer[official[i].AppName] = official[i].LatestVersion
+		}
+	}
 	type donor struct {
-		desc, maint, maintURL, dist, distURL string
+		desc, ver string
 	}
 	donors := make(map[string]*donor, len(official))
 	for i := range out {
 		e := &out[i]
-		if e.Source == "" || e.Source == OfficialSourceID {
+		if e.Source == "" || e.Source == OfficialSourceID || e.Description == "" {
 			continue
 		}
 		d := donors[e.AppName]
@@ -600,13 +616,12 @@ func mergeOfficialCards(out []AppInfo, official []AppInfo, byName map[string]pla
 			donors[e.AppName] = d
 		}
 		if d.desc == "" {
-			d.desc = e.Description
+			d.desc, d.ver = e.Description, e.LatestVersion
+			continue
 		}
-		if d.maint == "" && e.Maintainer != "" {
-			d.maint, d.maintURL = e.Maintainer, e.MaintainerURL
-		}
-		if d.dist == "" && e.Distributor != "" {
-			d.dist, d.distURL = e.Distributor, e.DistributorURL
+		// 已有候选时优先换成与官方目录版本一致的那张（不看谁字段更全）。
+		if !strictVersionEqual(d.ver, offVer[e.AppName]) && strictVersionEqual(e.LatestVersion, offVer[e.AppName]) {
+			d.desc, d.ver = e.Description, e.LatestVersion
 		}
 	}
 	for _, oa := range official {
@@ -683,25 +698,21 @@ func mergeOfficialCards(out []AppInfo, official []AppInfo, byName map[string]pla
 			fillInstalled(&out[i], ia)
 		}
 	}
-	// 社区元数据回填（append 之后，官方卡才在 out 里）
+	// 社区元数据回填（append 之后，官方卡才在 out 里）：只回填描述，且
+	// donor 版本必须与官方卡当前最新版本严格相等（0.6.659）。身份字段不借。
 	for i := range out {
 		e := &out[i]
-		if e.Source != OfficialSourceID {
+		if e.Source != OfficialSourceID || e.Description != "" {
 			continue
 		}
 		d := donors[e.AppName]
-		if d == nil {
+		if d == nil || d.desc == "" {
 			continue
 		}
-		if e.Description == "" {
-			e.Description = d.desc
+		if !strictVersionEqual(d.ver, e.LatestVersion) {
+			continue
 		}
-		if e.Maintainer == "" {
-			e.Maintainer, e.MaintainerURL = d.maint, d.maintURL
-		}
-		if e.Distributor == "" {
-			e.Distributor, e.DistributorURL = d.dist, d.distURL
-		}
+		e.Description = d.desc
 	}
 	return out
 }
@@ -854,37 +865,48 @@ func borrowOfficialPreviews(out []AppInfo) {
 		}
 		return b.String()
 	}
-	// 收集捐赠者：非官方、有预览的条目；同名取预览最多的
-	best := func(donor, cand *AppInfo) *AppInfo {
-		if donor == nil {
-			return cand
-		}
-		if cand.PreviewCount > donor.PreviewCount {
-			return cand
-		}
-		return donor
-	}
-	byExact := make(map[string]*AppInfo)
-	byNorm := make(map[string]*AppInfo)
+	// 收集捐赠者：非官方、有预览的条目；同名可能有多张（不同版本/不同源），
+	// 先按名字收成列表，取用时再按版本过滤。
+	byExact := make(map[string][]*AppInfo)
+	byNorm := make(map[string][]*AppInfo)
 	for i := range out {
 		e := &out[i]
 		if e.Source == OfficialSourceID || e.PreviewCount == 0 {
 			continue
 		}
-		byExact[e.AppName] = best(byExact[e.AppName], e)
-		byNorm[normName(e.AppName)] = best(byNorm[normName(e.AppName)], e)
+		byExact[e.AppName] = append(byExact[e.AppName], e)
+		byNorm[normName(e.AppName)] = append(byNorm[normName(e.AppName)], e)
+	}
+	// pick 在候选里挑与目标卡**同版本**且预览最多的一张（0.6.659）。
+	// 预览图是应用界面，跨版本借图会把旧界面（甚至同名另一个应用的界面）
+	// 挂到新版本卡上——实测 48 张官方卡有预览，其中 28 张借自不同版本。
+	pick := func(cands []*AppInfo, target *AppInfo) *AppInfo {
+		var best *AppInfo
+		for _, c := range cands {
+			if !strictVersionEqual(c.LatestVersion, target.LatestVersion) {
+				continue
+			}
+			if best == nil || c.PreviewCount > best.PreviewCount {
+				best = c
+			}
+		}
+		return best
 	}
 	for i := range out {
 		e := &out[i]
 		if e.Source != OfficialSourceID || e.PreviewCount > 0 {
 			continue
 		}
-		var donor *AppInfo
-		if d := byExact[e.AppName]; d != nil {
-			donor = d
-		} else if d := byNorm[normName(e.AppName)]; d != nil &&
-			strings.EqualFold(d.DisplayName, e.DisplayName) {
-			donor = d
+		donor := pick(byExact[e.AppName], e)
+		if donor == nil {
+			// 归一名字回退：仍要求显示名一致（避免把同名但不同应用当捐赠者）
+			var cands []*AppInfo
+			for _, c := range byNorm[normName(e.AppName)] {
+				if strings.EqualFold(c.DisplayName, e.DisplayName) {
+					cands = append(cands, c)
+				}
+			}
+			donor = pick(cands, e)
 		}
 		if donor == nil {
 			continue
@@ -902,18 +924,35 @@ func mapCategory(labels string) string {
 	if len(parts) == 0 {
 		return ""
 	}
+	// 0.6.656：先扫**全部标签**里的领域特异项（数据库/监控/通讯/容器/安防），
+	// 不再让首个标签「编程开发」「工具」「系统工具」把整库应用吞进开发工具。
+	// 典型：MySQL8 的标签是「编程开发,数据库」，旧逻辑首标签即定 devtools。
+	for _, p := range parts {
+		if c, ok := specificLabelCategory[strings.TrimSpace(p)]; ok {
+			return c
+		}
+	}
 	switch strings.TrimSpace(parts[0]) {
-	case "影音娱乐", "娱乐", "影音", "音乐", "视频", "游戏地带", "游戏":
+	case "影音娱乐", "娱乐", "影音", "音乐", "视频":
 		return "media"
+	case "游戏地带", "游戏":
+		return "game"
 	case "AI赋能", "AI", "ai":
 		return "ai"
-	case "系统工具", "工具", "安全", "编程开发", "硬件驱动", "智能智控", "系统":
-		return "system"
+	case "编程开发":
+		// 0.6.657：不再直接定案——phpMyAdmin/fn-adminer 这类「编程开发」标签的
+		// 数据库客户端要交给评分判 database；无信号时仍由 labelCategoryMap 兜底 devtools。
+		return "编程开发"
+	case "硬件驱动":
+		return "driver"
+	case "智能智控":
+		return "lifestyle"
 	case "生活服务", "教育学习", "教育":
 		return "content"
 	}
-	// 未收录的标签（网络/下载/浏览器/实用效率…）透传原始值，
-	// 由 buildCatalog 末尾的 classifyAll 统一走 标签映射→关键词 归类。
+	// 0.6.656：「工具/系统工具/系统/安全」不再一律算开发工具——透传原文，
+	// 由 classifyAll 先按关键词判领域，仍判不出再落「实用效率」兜底。
+	// 未收录的标签（网络/下载/浏览器/实用效率…）同样透传。
 	return strings.TrimSpace(parts[0])
 }
 
@@ -1207,6 +1246,12 @@ func expandNumericRevision(v string) string {
 // 前端零改动：已安装 tab 按 installed 过滤自动只剩规范条目；「全部」列表
 // 同名条目照旧显示（未装形态，可点装/更新）。
 func markInstalledCanonical(out []AppInfo, upgVer map[string]string) {
+	markInstalledCanonicalWith(out, upgVer, nil)
+}
+
+// markInstalledCanonicalWith 归属裁决（2026-12-11）：ctx 非 nil 时先按平台事实
+// 与证据选规范卡；ctx 为 nil 时保持 0.6.652 及更早的旧阶梯（单测/兼容路径）。
+func markInstalledCanonicalWith(out []AppInfo, upgVer map[string]string, ctx *canonicalPlatformCtx) {
 	type grp struct {
 		name string
 		idxs []int
@@ -1230,13 +1275,35 @@ func markInstalledCanonical(out []AppInfo, upgVer map[string]string) {
 			continue
 		}
 		pick := g.idxs[0]
+		officialIdx := -1
 		for _, j := range g.idxs {
 			if out[j].Source == OfficialSourceID {
 				pick = j
+				officialIdx = j
 				break
 			}
 		}
-		if out[pick].Source != OfficialSourceID {
+		reason := ""
+		if ctx != nil {
+			ia, seen := ctx.installed[g.name]
+			tracked := seen && platformTracked(ia)
+			switch {
+			case tracked:
+				if officialIdx >= 0 {
+					reason = "platform"
+				}
+			case officialIdx >= 0:
+				// 平台未登记但组内有官方卡：只有证据足够强才翻到真实来源卡
+				// （magpie 类），证据不唯一一律不动（宁可漏改不可错改）。
+				if j, r := evidenceCanonicalPick(out, g.idxs, g.name, out[g.idxs[0]].InstalledVersion, ctx.ledger); j >= 0 {
+					pick = j
+					reason = r
+				} else {
+					reason = r
+				}
+			}
+		}
+		if out[pick].Source != OfficialSourceID && (reason == "" || reason == "ambiguous") {
 			picked := false
 			// ② 平台升级目标版本命中组内唯一条目 → 真实来源
 			// （平台只对登记的来源源报升级；命中即跳过 ③，
@@ -1260,6 +1327,9 @@ func markInstalledCanonical(out []AppInfo, upgVer map[string]string) {
 					}
 				}
 			}
+		}
+		if reason != "" {
+			out[pick].Attribution = reason
 		}
 		// 0.6.174：不再采用组内最高版本作更新目标——更新只认规范卡自身
 		// 来源（同一源作者）的 LatestVersion（fillInstalled 已按自身

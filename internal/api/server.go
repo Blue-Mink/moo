@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"moo/internal/attribution"
 	"moo/internal/config"
 	"moo/internal/lang"
 	"moo/internal/netguard"
@@ -54,6 +55,8 @@ type Server struct {
 	// 断线续传后可能有多个 SSE 连接跟随同一操作，副作用必须幂等（SSE_RESUME）。
 	opFinalized sync.Map
 	Pipe        *pipeline.Pipeline
+	// Attr 安装账本（2026-12-11）：同名应用归属的确定性证据；nil = 无账本。
+	Attr *attribution.Ledger
 	// 0.6.617：下载目录可写性探测缓存（60s）。避免设置页每次 GET 都摸磁盘。
 	dlProbeMu  sync.Mutex
 	dlProbeAt  time.Time

@@ -349,9 +349,15 @@ func (s *Server) panelInstallSSE(w http.ResponseWriter, r *http.Request, opName 
 	// 不再依赖前端内存态（此前只在页面活着时才恢复）。
 	stopDeps := opName == "update" && r.URL.Query().Get("stop_deps") == "1"
 	s.sseRunOp(r, w, f, opName, ai.AppName, func(ctx context.Context, progress func(string, float64)) error {
-		return s.withUpgradeDeps(ctx, ai.AppName, stopDeps, progress, func() error {
+		err := s.withUpgradeDeps(ctx, ai.AppName, stopDeps, progress, func() error {
 			return s.runPanelInstall(ctx, ai.AppName, pparams, wparams, progress)
 		})
+		if err == nil && s.Attr != nil {
+			// 官方通道安装/升级成功：平台账本为准，清掉旧的 Moo 安装账本，
+			// 避免同版本换装后账本残留造成误归属（2026-12-11）。
+			s.Attr.Forget(ai.AppName)
+		}
+		return err
 	})
 }
 
@@ -1064,7 +1070,7 @@ func (s *Server) appPanelDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New(msg))
 		return
 	}
-	s.panelDetail(w, r, ai.AppName, catalog)
+	s.panelDetail(w, r, ai.AppName, ai.LatestVersion, catalog)
 }
 
 // installedDetail GET /api/installed-detail?appname=X：
@@ -1082,12 +1088,12 @@ func (s *Server) installedDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("官方应用中心通道不可用，无法补全应用详情"))
 		return
 	}
-	if d, ok := s.Panel.detailGet(appName); ok &&
+	if d, ok := s.Panel.detailGet(appName, ""); ok &&
 		(d.AppDetail.Desc != "" || d.AppDetail.Maintainer != "") {
 		writeJSON(w, map[string]any{"app": d})
 		return
 	}
-	detail, err := s.Panel.detailFn(r.Context(), appName)
+	detail, err := s.Panel.detailFn(r.Context(), appName, "")
 	if err != nil || detail == nil {
 		writeErr(w, http.StatusNotFound, err)
 		return

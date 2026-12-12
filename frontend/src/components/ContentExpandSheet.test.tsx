@@ -135,3 +135,33 @@ describe('ContentExpandSheet', () => {
     expect(document.body.textContent).not.toContain('隐藏内容')
   })
 })
+
+describe('0.6.655 展开态图标与收起', () => {
+  it('ExpandButton 展开态换「两个斜箭头相对」图标且可点击收起', () => {
+    const fn = vi.fn()
+    const el = render(
+      <ExpandButton label="展开 README" collapseLabel="收起 README" expanded onClick={fn} />,
+    )
+    const btn = el.querySelector('button[aria-label="收起 README"]') as HTMLButtonElement
+    expect(btn).toBeTruthy()
+    expect(btn.getAttribute('aria-expanded')).toBe('true')
+    expect(btn.querySelector('.lucide-minimize-2')).toBeTruthy()
+    expect(btn.querySelector('.lucide-maximize-2')).toBeNull()
+    act(() => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(fn).toHaveBeenCalledTimes(1)
+  })
+
+  it('展开层左上角是「收起」按钮（Minimize2），点击回传 false', () => {
+    const fn = vi.fn()
+    render(
+      <ContentExpandSheet open onOpenChange={fn} title="README">
+        <p>正文</p>
+      </ContentExpandSheet>,
+    )
+    const btn = document.body.querySelector('button[aria-label="收起"]') as HTMLButtonElement
+    expect(btn).toBeTruthy()
+    expect(btn.querySelector('.lucide-minimize-2')).toBeTruthy()
+    act(() => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(fn).toHaveBeenCalledWith(false)
+  })
+})

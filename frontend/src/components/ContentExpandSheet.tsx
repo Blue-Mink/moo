@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Maximize2 } from 'lucide-react'
+import { Maximize2, Minimize2 } from 'lucide-react'
 
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -12,11 +12,16 @@ export const ExpandButton: React.FC<{
   label: string
   onClick: () => void
   className?: string
-}> = ({ label, onClick, className }) => (
+  /** 0.6.655（用户实报）：展开态要变成「两个斜箭头相对（收起）」并可点击收起，
+   *  不能让按钮一直显示外扩图标。 */
+  expanded?: boolean
+  collapseLabel?: string
+}> = ({ label, onClick, className, expanded = false, collapseLabel = '收起' }) => (
   <button
     type="button"
-    aria-label={label}
-    title={label}
+    aria-label={expanded ? collapseLabel : label}
+    title={expanded ? collapseLabel : label}
+    aria-expanded={expanded}
     onClick={onClick}
     className={cn(
       'absolute left-1.5 top-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-md',
@@ -26,7 +31,7 @@ export const ExpandButton: React.FC<{
       className,
     )}
   >
-    <Maximize2 className="h-3.5 w-3.5" />
+    {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
   </button>
 )
 
@@ -73,7 +78,17 @@ export const ContentExpandSheet: React.FC<{
       )}
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border/60 px-4 py-3 pr-12">
-        <Maximize2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+        {/* 0.6.655（用户实报）：展开层左上角此前是静态外扩图标，看着仍像「展开」；
+            改为可点的「收起」按钮（两个斜箭头相对），点一下即关层。 */}
+        <button
+          type="button"
+          aria-label="收起"
+          title="收起"
+          onClick={() => onOpenChange(false)}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring active:scale-95"
+        >
+          <Minimize2 className="h-4 w-4" />
+        </button>
         <SheetTitle className="truncate text-sm font-medium">{title}</SheetTitle>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">

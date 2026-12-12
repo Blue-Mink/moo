@@ -14,6 +14,7 @@ import type { AppInfo, SameNameEntry } from '../api/client';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
+import { sameNameInstalledElsewhere } from '../lib/sameName';
 
 /** 列表卡角标文案（与后端 same_name_ci_count 语义一致）。 */
 export const CI_BADGE = '另有同名变体';
@@ -90,6 +91,9 @@ export const SameNamePanel: React.FC<{
   const cands = sameNameCandidates(app);
   const hint = originalSourceOf(app);
   const ciCount = caseVariantCount(app);
+  // 0.6.665（用户要求）：同组「已装他源」信息显示在这里（同名卡片区），
+  // 不再挂在详情页「版本」行尾。
+  const installedOther = sameNameInstalledElsewhere(app);
   const [open, setOpen] = useState(false);
 
   // 只有一张卡（自己）且无 D2 提示 ⇒ 什么都不渲染
@@ -117,6 +121,11 @@ export const SameNamePanel: React.FC<{
             >
               {CI_BADGE} {ciCount}
             </Badge>
+          )}
+          {installedOther && (
+            <span data-testid="same-name-installed-other" className="ml-1 shrink-0">
+              <Chip tone="primary">已装其他来源{installedOther.version ? ` v${installedOther.version}` : ''}</Chip>
+            </span>
           )}
         </button>
 
@@ -153,7 +162,8 @@ export const SameNamePanel: React.FC<{
                   <span className="flex flex-wrap items-center gap-1">
                     {e.is_rep && <Chip tone="primary">列表展示</Chip>}
                     {e.case_variant && <Chip tone="warn">大小写变体</Chip>}
-                    {e.installed && <Chip>已装</Chip>}
+                    {/* 0.6.665：候选行直接标出已装版本，取代版本行尾那句「已装其他来源」。 */}
+                    {e.installed && <Chip tone="primary">已装{e.version ? ` v${e.version}` : ''}</Chip>}
                     {e.source_is_fork && <Chip>fork 源</Chip>}
                     {e.is_upstream && <Chip>上游</Chip>}
                     {e.upstream_repo ? <Chip>搬运 {e.upstream_repo}</Chip> : <Chip>原项目源</Chip>}

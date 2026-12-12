@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"moo/internal/api"
+	"moo/internal/attribution"
 	"moo/internal/config"
 	"moo/internal/netx"
 	"moo/internal/notify"
@@ -269,6 +270,9 @@ func main() {
 	opsPersist.Save(ops.Snapshot()) // 清掉刚被改写的 running 残留
 	gate := operation.NewGate()
 	pipe := pipeline.New(srcMgr, dataDir+"/staging", dlDir)
+	// 2026-12-11：安装账本（同名应用归属证据）。缓存语义，损坏/缺失自动降级。
+	attrLedger := attribution.New(dataDir)
+	pipe.SetLedger(attrLedger)
 	// 0.6.617：配置的下载目录不可写（卷未挂载/只读/配额满）时回退到数据目录，
 	// 用户至少还能装上；设置页会同时给出红字提示。
 	pipe.SetFallbackDownloads(dataDir + "/downloads")
@@ -283,6 +287,7 @@ func main() {
 		Tasks:     tasks,
 		Ops:       ops,
 		Pipe:      pipe,
+		Attr:      attrLedger,
 		WebFS:     webdist.Dist,
 		Mirrors:   api.NewMirrorMonitor(),
 		Panel:     api.NewPanel(cfg),

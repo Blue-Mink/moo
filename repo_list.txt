@@ -131,3 +131,27 @@ https://github.com/sinoquan/FnDepot
 # 2026-12-03 收录：issue #25 收录申请 —— Moonlight for fnOS（x86 预览版，仓库根自带 moo.json，
 # 仅 x86 / install_type=root，FPK 27,189 B，sha256 46bbe165…fd63 与索引逐项一致）
 https://github.com/Lansingd/moonlight-fnos
+# 2026-12-10 自动发现新增 22 条（tools/discover_sources.py，G0 零幅度/G1 黑名单/G2 分支探测/G3 包可达/G4 只增不删/G5 查重全过；
+# 107→129；报告 ../_prep_rl_1210/discover.log）
+https://github.com/rockchild2332/fnos-apps-fndepot
+https://github.com/cmbya/fnos-buildbot
+https://github.com/mah1618/fndepot
+https://github.com/jaxsupero/fndepot
+https://github.com/chenpingonline/fndepot
+https://github.com/lianhua/fndepot
+https://github.com/j353719624/fnos-depot
+https://github.com/xnkyn/fndepot
+https://github.com/zhu-longjun/fndepot
+https://github.com/alexwcy123/fndepot
+https://github.com/left56/fndepot
+https://github.com/zunney/fndepot
+https://github.com/pigstrong9/imi-lan
+https://github.com/maglcal/fnmedia-dl
+https://github.com/zyp1690/ysplive
+https://github.com/lynnlin-beep/fndepot
+https://github.com/st1341815/rawarchiver
+https://github.com/stranger10086/fndepot
+https://github.com/huohen92/anifeed-fndepot
+https://github.com/lynnlin-beep/dailycost-fndepot
+https://github.com/w5456448820/fndepot
+https://github.com/ywbwtw/fndepot

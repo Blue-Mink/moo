@@ -41,7 +41,7 @@ name: fpk-build-to-moo
 | **构建 amd64 / arm64 / 双架构**（交叉编译、overlay、`--arch`、`packages.x86/arm`） | [references/fpk-build.md](references/fpk-build.md) §3.14 |
 | **图标糊 / 商店卡片图标不是 512** | 本文件 §2.5 + 姊妹技能 `fn-fpk-builder` 的 `references/official-contract.md`「图标清晰度」 |
 | **操作流程**（每步的"做完判据" / 多应用仓库维护 / 发布新版） | [references/publish-workflow.md](references/publish-workflow.md) |
-| 协议全文（字段表 / 13 项固定分类 / 7 份带注释示例 / 错误与缓存 / FAQ） | [docs/Moo应用源协议.md](../../docs/Moo应用源协议.md) |
+| 协议全文（字段表 / 18 项固定分类 / 7 份带注释示例 / 错误与缓存 / FAQ） | [docs/Moo应用源协议.md](../../docs/Moo应用源协议.md) |
 | `moo.json` 字段速查（bug_report_url / min_fnos / desc_html / size_bytes / 源级 wizard） | [references/moo-json-fields.md](references/moo-json-fields.md) |
 | 安装/卸载/配置/升级向导、数据删除边界、190s 回调看门狗、标准四步 | [references/wizard-lifecycle.md](references/wizard-lifecycle.md) |
 | 自更新 minisign 三件套、资产矩阵、tag、索引顺序、兜底通道 | [references/self-update-signing.md](references/self-update-signing.md) |
@@ -168,7 +168,7 @@ python3 "$UPD" --check --version 1.2.3 \
 
 完整字段表、单位、示例与生成器能力边界见 [references/moo-json-fields.md](references/moo-json-fields.md)。
 
-> **别把 FnDepot 的字段直接抄过来**：Moo 是 13 类、条目 `size`=MB；FnDepot 是 9 类、`packages.size`=字节；Moo `install_type` 自适应，FnDepot 用 `run_as`+`install_type`；`manifest.platform` 两边都是字符串。
+> **别把 FnDepot 的字段直接抄过来**：Moo 是 18 类、条目 `size`=MB；FnDepot 是 9 类、`packages.size`=字节；Moo `install_type` 自适应，FnDepot 用 `run_as`+`install_type`；`manifest.platform` 两边都是字符串。
 
 ### 2.7 源级安装向导 `wizard`
 
@@ -219,7 +219,7 @@ python3 "$UPD" --check --version 1.2.3 \
 | 4 | 仓库需登录才能读 raw | 索引/图标/预览/README 全取不到 | 服务端放开匿名读，或让 Moo 拿到访问令牌 |
 | 5 | 索引用了「拆分详情」形态 | 应用被整条跳过 | 给 Moo 的索引**不要拆**（`details_url` 不拉） |
 | 6 | 版本号规则不统一 | 装完更新红点不消 / 提示反向更新 | 统一成纯数字三段（可加固定后缀，如 `-panel`） |
-| 7 | 分类自造名字 | 落到错误分类或不显示 | 只取协议 §4.3 清单里的 14 个值，第一项=主分类 |
+| 7 | 分类自造名字 | 落到错误分类或不显示 | 只取协议 §4.3 清单里的 18 个值，第一项=主分类 |
 | 8 | 内网地址写进公开文档 | 泄漏内网拓扑 | 文档用占位（如 `192.0.2.10:3000`）；**只有 moo.json 需要真实地址** |
 
 ## 五、版本与更新判定（会被坑的地方）

@@ -218,3 +218,33 @@ describe('D2 原项目源提示', () => {
     ).toBeNull();
   });
 });
+
+describe('0.6.665 · 已装其他来源显示在同名卡片区', () => {
+  it('折叠标题上出现「已装其他来源 v…」，展开后候选行标出已装版本', () => {
+    const el = render(
+      <SameNamePanel
+        app={app({ same_name: [realEntry({ key: '1Panel@fnos-official', is_rep: true, installed: false, version: '1.0.12' }) as never, realEntry({ installed: true, version: '1.0.0' }) as never] })}
+        onOpenKey={noop}
+      />,
+    );
+    const chip = el.querySelector('[data-testid="same-name-installed-other"]');
+    expect(chip).not.toBeNull();
+    expect(chip!.textContent).toContain('已装其他来源 v1.0.0');
+
+    const toggle = el.querySelector('[data-testid="same-name-toggle"]') as HTMLButtonElement;
+    act(() => toggle.click());
+    const rows = el.querySelectorAll('[data-testid="same-name-row"]');
+    const texts = Array.from(rows).map(r => r.textContent || '');
+    expect(texts.some(t => t.includes('已装 v1.0.0'))).toBe(true);
+  });
+
+  it('本卡自己就是已装代表条目 → 不显示「已装其他来源」', () => {
+    const el = render(
+      <SameNamePanel
+        app={app({ same_name: [realEntry({ key: '1Panel@fnos-official', is_rep: true, installed: true, version: '1.0.0' }) as never, realEntry({ key: '1Panel@fnos-store', installed: false, version: '2.0.0' }) as never] })}
+        onOpenKey={noop}
+      />,
+    );
+    expect(el.querySelector('[data-testid="same-name-installed-other"]')).toBeNull();
+  });
+});

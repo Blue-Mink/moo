@@ -2421,14 +2421,18 @@ export const cleanAppCache = async (days: number, force = false): Promise<{ ok: 
   return response.json();
 };
 
-/** 下载备份文件（存到手机/电脑等外部设备）。 */
-export const downloadBackup = async (name: string): Promise<Blob> => {
-  const response = await apiFetch(apiUrl(`/api/backups/${encodeURIComponent(name)}/download`));
-  if (!response.ok) {
-    throw new Error(await extractError(response, `Failed to download backup: ${response.statusText}`));
-  }
-  return response.blob();
-};
+/**
+ * 备份下载地址（0.6.663，用户实报「下载按钮保存不到本地设备」）。
+ *
+ * 不再用 fetch→blob:：飞牛 App 的 WebView 会静默丢弃 blob: 下载（与 0.6.648
+ * 分享海报同一坑，真机实证）。改成真实同源 URL + download=1，后端随即回
+ * `application/octet-stream` + `Content-Disposition: attachment`，这样才会
+ * 被 App 的系统下载通道接管；桌面浏览器同样直接落盘。
+ */
+export const backupDownloadPath = (name: string): string =>
+  `/api/backups/${encodeURIComponent(name)}/download?download=1`;
+
+export const backupDownloadSrc = (name: string): string => apiUrl(backupDownloadPath(name));
 
 /** 用某个备份覆盖当前配置（随后应用自动重启）。 */
 export const restoreBackup = async (name: string): Promise<{ ok: boolean; restarting: boolean }> => {

@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"strings"
 	"time"
 
 	"moo/internal/official"
@@ -52,14 +53,18 @@ func WireOfficialOAuth(s *Server) {
 		return origList(ctx)
 	}
 	origDetail := p.detailFn
-	p.detailFn = func(ctx context.Context, appName string) (*panel.PanelDetail, error) {
-		if d, ok := store.oauthDetail(ctx, appName); ok {
-			return d, nil
+	// 0.6.660：带版本查询；OAuth 通道若返回的详情版本对不上目录版本
+	// （或压根没有版本）则视为不可信，回退到面板按版本查询。
+	p.detailFn = func(ctx context.Context, appName, version string) (*panel.PanelDetail, error) {
+		if d, ok := store.oauthDetail(ctx, appName, version); ok && d != nil {
+			if version == "" || paramsVersionEqual(d.Version, version) {
+				return d, nil
+			}
 		}
 		if !p.Enabled() {
 			return nil, errOfficialNotConnected
 		}
-		return origDetail(ctx, appName)
+		return origDetail(ctx, appName, version)
 	}
 	// 0.6.259：官方目录专用端点（GET /api/official/apps，OAuth 对话框用）此前只走
 	// OAuth Manager，老面板无会话时 502。同样接上面板账号兜底（转换 PanelApp→StoreApp）。
@@ -82,6 +87,11 @@ func WireOfficialOAuth(s *Server) {
 		return out, nil
 	}
 	log.Printf("官方应用中心：OAuth 免登录通道已接线（0.6.259：无 OAuth 时面板账号兜底）")
+}
+
+// paramsVersionEqual 版本比较（容忍 v 前缀与 -N 修订后缀，供 0.6.660 详情版本校验用）。
+func paramsVersionEqual(a, b string) bool {
+	return strings.TrimSpace(a) == strings.TrimSpace(b) || strictVersionEqual(a, b)
 }
 
 // hasOAuthSession 会话存在且可用：access 未过期（快速路径），或 access 已过期
@@ -167,11 +177,12 @@ func (s *officialStore) convertPanelApps(apps []official.StoreApp) []panel.Panel
 }
 
 // oauthDetail 从 OAuth 通道拉单个应用详情（与面板 app/detail 同端点同构）。
-func (s *officialStore) oauthDetail(ctx context.Context, appName string) (*panel.PanelDetail, bool) {
+func (s *officialStore) oauthDetail(ctx context.Context, appName, version string) (*panel.PanelDetail, bool) {
 	if !s.hasOAuthSession() {
 		return nil, false
 	}
-	detail, err := s.mgr.StoreDetail(ctx, appName)
+	// 0.6.661：带目录版本查询，避免命中同名的「已装包」记录（身份串源）。
+	detail, err := s.mgr.StoreDetail(ctx, appName, version)
 	if err != nil || len(detail) == 0 {
 		return nil, false
 	}

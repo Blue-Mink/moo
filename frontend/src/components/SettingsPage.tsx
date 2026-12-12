@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { fetchSettings, updateSettings, fetchStoreUpdate, fetchMirrorHealth, fetchDockerMirrorHealth, fetchKspeederLatest, fetchFpkDownloads, controlApp, fetchTasks, clearDownloadTask, pauseDownload, resumeDownload, browseDownloadDirs, fetchBackups, runBackupNow, deleteBackup, cleanAppCache, restoreBackup, downloadBackup, fetchAbout, fetchAboutMem, fetchApps, fetchAppDetail, testProxy, fetchDockerMirrorStatus, applyDockerMirror, syncMirrorLists, restoreMirrorLists, setMirrorHidden, installKspeeder, type MirrorOption, type VolumeOption, type UpdateProgress, type MirrorHealth, type BackgroundTask, type BackupEntry, type AppCacheStats, type AboutInfo, type DockerMirrorStatus, type AboutDocItem, type AboutMem } from '../api/client';
+import { fetchSettings, updateSettings, fetchStoreUpdate, fetchMirrorHealth, fetchDockerMirrorHealth, fetchKspeederLatest, fetchFpkDownloads, controlApp, fetchTasks, clearDownloadTask, pauseDownload, resumeDownload, browseDownloadDirs, fetchBackups, runBackupNow, deleteBackup, cleanAppCache, restoreBackup, backupDownloadSrc, fetchAbout, fetchAboutMem, fetchApps, fetchAppDetail, testProxy, fetchDockerMirrorStatus, applyDockerMirror, syncMirrorLists, restoreMirrorLists, setMirrorHidden, installKspeeder, type MirrorOption, type VolumeOption, type UpdateProgress, type MirrorHealth, type BackgroundTask, type BackupEntry, type AppCacheStats, type AboutInfo, type DockerMirrorStatus, type AboutDocItem, type AboutMem } from '../api/client';
 import type { StoreUpdateInfo } from '../api/client';
 // 0.6.308：关于页「最新更新日志」卡复用详情页 README 渲染（markdown+滚动盒）
 import { ChangelogPager } from './ChangelogPager';
 import { copyTextToClipboard } from '../lib/clipboard';
+import { apiUrl } from '../api/base';
+import { downloadUrl, reportShareDiag, shareFeatures } from '../lib/sharePosterExport';
 import { isNoticeLayerInteract } from '../lib/noticeOutside';
 import { useKeyboardDock, useMobileDesktopSim } from '../lib/hooks';
 import { keyboardDialogStyle } from '../lib/keyboardGeometry';
@@ -1480,25 +1482,26 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
   // 下载备份文件到手机/电脑（外部存储设备通道）
+  // 0.6.663（用户实报「下载按钮不能保存到本地设备」）：原实现 fetch 取字节再
+  // 转 blob: 下载，飞牛 App 的 WebView 会静默丢弃 blob:（与 0.6.648 分享海报
+  // 同一坑，真机实证）。改为点真实同源 URL + download=1：后端回
+  // octet-stream + attachment，App 的系统下载通道才会接管。
   const [downloading, setDownloading] = useState<string | null>(null);
   const handleDownloadBackup = async (name: string) => {
     if (downloading) return;
     setDownloading(name);
     try {
-      const blob = await downloadBackup(name);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      toast.success('已开始下载，请保存到手机或电脑');
+      downloadUrl(backupDownloadSrc(name), name);
+      // 手机端无法本地调试：上报走了哪条通道，便于下次真机核对。
+      reportShareDiag(apiUrl('/api/share/diag'), 'download', 'url', true, '', shareFeatures());
+      toast.success('已开始下载，请在「下载」或系统通知里查看', {
+        description: '若没有文件：用手机浏览器直接打开 Moo 页面再点一次',
+      });
     } catch (e) {
+      reportShareDiag(apiUrl('/api/share/diag'), 'download', 'url', false, e instanceof Error ? e.message : 'click-failed');
       toast.error(e instanceof Error ? e.message : '下载备份失败');
     } finally {
-      setDownloading(null);
+      setTimeout(() => setDownloading(null), 800);
     }
   };
   // 用指定备份覆盖当前配置（应用随后自动重启）

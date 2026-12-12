@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"moo/internal/attribution"
 	"moo/internal/operation"
 	"moo/internal/platform"
 	"moo/internal/source"
@@ -46,6 +47,9 @@ type Pipeline struct {
 	// 卸载/启停必须经这道容量 1 的闸门串行（daemon 任务表只容得下一个任务）。
 	// nil = 不加锁（单测/老路径）。
 	Gate *operation.Gate
+	// Ledger 安装账本（2026-12-11）：成功安装/升级后记录「哪个源装的、什么
+	// 版本」，卸载后清账——同名应用归属的确定性证据。nil = 不记账。
+	Ledger *attribution.Ledger
 }
 
 // enterPlatform 进入平台通道：先让出队列并发额度（下载阶段已结束），
@@ -80,6 +84,23 @@ func (p *Pipeline) SetDownloads(dir string) {
 
 // SetFallbackDownloads 设置兜底下载目录（0.6.617）。
 func (p *Pipeline) SetFallbackDownloads(dir string) { p.FallbackDownloads = dir }
+
+// SetLedger 注入安装账本（2026-12-11）。
+func (p *Pipeline) SetLedger(l *attribution.Ledger) { p.Ledger = l }
+
+// recordInstall 安装/升级确定成功后记账。账本只作补充证据：写入失败仅告警，
+// 返回值永远不影响安装结果。
+func (p *Pipeline) recordInstall(app *source.App, staged *platform.StagedPackage) {
+	if p.Ledger == nil || app == nil || staged == nil {
+		return
+	}
+	p.Ledger.Record(attribution.Entry{
+		AppName: staged.AppName,
+		Source:  app.Source,
+		Version: staged.Version,
+		Sha256:  app.Sha256,
+	})
+}
 
 // dirWritable 用「建目录 + 临时文件」实测目录可写（0.6.617）。
 // 只依赖 os 权限位不够：只读挂载/配额满/父目录不可写都会在真正落盘时失败。
@@ -281,6 +302,7 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 		}) {
 			log.Printf("[install] %s %s 平台返回错误但已装版本已达标，按成功处理: %v",
 				staged.AppName, staged.Version, err)
+			p.recordInstall(app, staged)
 			platform.RemoveStagedPackage(staged.Path)
 			progress(fmt.Sprintf("%s完成（平台返回错误，已按实际安装结果确认）", what), 100)
 			return nil
@@ -298,6 +320,7 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 	if err := p.verifyResult(ctx, staged.AppName, staged.Version, staged.Installed); err != nil {
 		return err
 	}
+	p.recordInstall(app, staged)
 	// 安装确定成功（任务已终态）才清理暂存目录——daemon 不自动回收，
 	// 不清理会累积；失败/未知路径保留，供平台自动重试复用。
 	platform.RemoveStagedPackage(staged.Path)
@@ -638,6 +661,9 @@ func (p *Pipeline) Uninstall(ctx context.Context, appname string, deleteData boo
 		progress("卸载中…", 5+f*0.9)
 	}); err != nil {
 		return err
+	}
+	if p.Ledger != nil {
+		p.Ledger.Forget(appname)
 	}
 	if !deleteData {
 		return nil

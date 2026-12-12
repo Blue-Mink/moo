@@ -34,7 +34,7 @@ type Panel struct {
 	listApps func(ctx context.Context) ([]panel.PanelApp, error)
 	// detailFn = 官方应用详情抓取函数（client.AppDetail），ensureBackfill 用。
 	// 0.6.253：同样被 WireOfficialOAuth 包一层（OAuth 优先，回退面板）。
-	detailFn func(ctx context.Context, appName string) (*panel.PanelDetail, error)
+	detailFn func(ctx context.Context, appName, version string) (*panel.PanelDetail, error)
 	apps     []AppInfo // 缓存
 	appsAt   time.Time
 	err      string
@@ -102,7 +102,7 @@ func NewPanel(cfg *config.Config) *Panel {
 	return &Panel{
 		client:      client,
 		listApps:    client.AppList,
-		detailFn:    client.AppDetail,
+		detailFn:    client.AppDetailAt,
 		iconCache:   map[string]iconEntry{},
 		detailCache: map[string]detailEntry{},
 	}
@@ -247,6 +247,50 @@ func (p *Panel) appsSnapshot() []AppInfo {
 	return out
 }
 
+// applyOfficialDetail 把面板 appDetail 回填到官方目录卡（纯函数，便于单测）。
+//
+// 0.6.659（magpie 身份串源修复）：面板 app/detail 对**已安装在其它机器/其它
+// 来源**的同名应用返回的是「已装包」记录——版本是已装版本，distributor /
+// maintainer / desc 都是那个包（可能是别人的 fork）的元数据。整包抄到目录
+// 版本卡上，就会出现「目录版本 0.1.4409 的卡写着 Blue-Mink 发行 + 别人的
+// 简介/开发者」。实测中招三张：magpie、1Panel、qwenpaw。
+//
+// 护栏：双方版本都非空且**不相等** ⇒ 一个字段都不抄（连描述也不抄），返回
+// false；版本相同或任一方缺版本（无法比较）⇒ 视为同一版本，按旧口径只补
+// 空字段。比较用 strictVersionEqual（`1.1.3` 与 `1.1.3.0` 视为同版），字面
+// 完全相同亦放行（版本串不可解析时也不会误挡）。
+func applyOfficialDetail(a *AppInfo, d panel.PanelDetail) bool {
+	if a == nil {
+		return false
+	}
+	// 版本在 PanelDetail 顶层（appDetail 子对象不带版本；面板对已装应用
+	// 返回的 version 就是**已装包**的版本）。
+	// 0.6.660：详情必须能对上**目录条目本身**——版本缺失/不一致一律视为
+	// 不可信（面板 appName-only 查询会命中同名的已装包，版本是唯一判别依据）。
+	dv := strings.TrimSpace(d.Version)
+	av := strings.TrimSpace(a.LatestVersion)
+	if dv == "" || av == "" || (dv != av && !strictVersionEqual(dv, av)) {
+		return false
+	}
+	a.Description = d.AppDetail.Desc
+	if a.Maintainer == "" {
+		a.Maintainer = d.AppDetail.Maintainer
+	}
+	if a.MaintainerURL == "" {
+		a.MaintainerURL = d.AppDetail.MaintainerURL
+	}
+	if a.Distributor == "" {
+		a.Distributor = d.AppDetail.Distributor
+	}
+	if a.DistributorURL == "" {
+		a.DistributorURL = d.AppDetail.DistributorURL
+	}
+	if a.SizeBytes == 0 && d.AppDetail.InstallSize > 0 {
+		a.SizeBytes = d.AppDetail.InstallSize
+	}
+	return true
+}
+
 // enrichOfficial 用 detailCache 填充官方目录条目的描述与归属信息（幂等）。
 func (p *Panel) enrichOfficial(apps []AppInfo) {
 	if p == nil || len(apps) == 0 {
@@ -257,53 +301,59 @@ func (p *Panel) enrichOfficial(apps []AppInfo) {
 		if a.Source != OfficialSourceID || a.Description != "" {
 			continue
 		}
-		d, ok := p.detailGet(a.AppName)
+		d, ok := p.detailGet(a.AppName, a.LatestVersion)
 		if !ok {
 			continue
 		}
-		a.Description = d.AppDetail.Desc
-		if a.Maintainer == "" {
-			a.Maintainer = d.AppDetail.Maintainer
-		}
-		if a.MaintainerURL == "" {
-			a.MaintainerURL = d.AppDetail.MaintainerURL
-		}
-		if a.Distributor == "" {
-			a.Distributor = d.AppDetail.Distributor
-		}
-		if a.DistributorURL == "" {
-			a.DistributorURL = d.AppDetail.DistributorURL
-		}
-		if a.SizeBytes == 0 && d.AppDetail.InstallSize > 0 {
-			a.SizeBytes = d.AppDetail.InstallSize
-		}
+		applyOfficialDetail(a, d) // 版本不符时内部直接放弃（0.6.659）
 	}
+}
+
+// detailKey 详情缓存键：应用名 + 目录版本（同 appName 的商店条目与已装包
+// 是两条不同记录，必须按版本分开缓存，0.6.660）。
+func panelDetailKey(appName, version string) string {
+	return appName + "@" + strings.TrimSpace(version)
 }
 
 // detailGet 查官方应用详情缓存（失败/未取的条目视为不存在）。
 // 0.6.313 B4：超过 detailCacheTTL（24h）的条目当 miss（触发重取）。
-func (p *Panel) detailGet(appName string) (panel.PanelDetail, bool) {
+func (p *Panel) detailGet(appName, version string) (panel.PanelDetail, bool) {
 	if p == nil {
 		return panel.PanelDetail{}, false
 	}
 	p.detailMu.Lock()
 	defer p.detailMu.Unlock()
-	e, ok := p.detailCache[appName]
-	if !ok || !e.ok || time.Since(e.at) > detailCacheTTL {
+	e, ok := p.detailCache[panelDetailKey(appName, version)]
+	if !ok || !e.ok || time.Since(e.at) > detailCacheTTL || !detailHasContent(e.detail) {
 		return panel.PanelDetail{}, false
 	}
 	return e.detail, true
 }
 
+// detailHasContent 详情条目是否带「有意义的字段」。
+//
+// 0.6.662：面板/官方服务对个别条目会返回 200 但 appDetail 全空（版本刚变更、
+// 上游临时缺字段）。这类条目曾被当成功缓存（ok=true）吃满 24h TTL，表现是
+// 卡面简介/发行者长期空白且不重拉（real-time-bus / tongchuan 等 4 例实测）。
+// 视为 miss 后：enrich 跳过、ensureBackfill 下一轮重试，等上游补齐即自动填回。
+func detailHasContent(d panel.PanelDetail) bool {
+	ad := d.AppDetail
+	if strings.TrimSpace(ad.Desc) != "" || strings.TrimSpace(ad.Distributor) != "" ||
+		strings.TrimSpace(ad.Maintainer) != "" {
+		return true
+	}
+	return ad.InstallSize > 0
+}
+
 // detailSet 写官方详情进常驻缓存（与 ensureBackfill 同格式）。
 // 0.6.313 B4：记录写入时刻 + 顺手清理过期条目。
-func (p *Panel) detailSet(appName string, d panel.PanelDetail) {
+func (p *Panel) detailSet(appName, version string, d panel.PanelDetail) {
 	if p == nil {
 		return
 	}
 	p.detailMu.Lock()
 	p.purgeExpiredDetailsLocked()
-	p.detailCache[appName] = detailEntry{detail: d, ok: true, at: time.Now()}
+	p.detailCache[panelDetailKey(appName, version)] = detailEntry{detail: d, ok: true, at: time.Now()}
 	p.detailMu.Unlock()
 }
 
@@ -328,9 +378,10 @@ func (p *Panel) ensureBackfill() {
 		return
 	}
 	p.mu.Lock()
-	names := make([]string, 0, len(p.apps))
+	type nameVer struct{ name, version string }
+	names := make([]nameVer, 0, len(p.apps))
 	for _, a := range p.apps {
-		names = append(names, a.AppName)
+		names = append(names, nameVer{name: a.AppName, version: a.LatestVersion})
 	}
 	p.mu.Unlock()
 	if len(names) == 0 {
@@ -339,7 +390,7 @@ func (p *Panel) ensureBackfill() {
 	// detailFn 测试构造的 Panel 可能未注入 —— 兜底到面板客户端。
 	dfn := p.detailFn
 	if dfn == nil {
-		dfn = p.client.AppDetail
+		dfn = p.client.AppDetailAt
 	}
 
 	p.detailMu.Lock()
@@ -349,7 +400,7 @@ func (p *Panel) ensureBackfill() {
 	}
 	missing := 0
 	for _, n := range names {
-		if e, ok := p.detailCache[n]; !ok || !e.ok {
+		if e, ok := p.detailCache[panelDetailKey(n.name, n.version)]; !ok || !e.ok || !detailHasContent(e.detail) {
 			missing++
 		}
 	}
@@ -371,7 +422,7 @@ func (p *Panel) ensureBackfill() {
 		var wg sync.WaitGroup
 		for _, n := range names {
 			p.detailMu.Lock()
-			if e, ok := p.detailCache[n]; ok && e.ok {
+			if e, ok := p.detailCache[panelDetailKey(n.name, n.version)]; ok && e.ok && detailHasContent(e.detail) {
 				p.detailMu.Unlock()
 				continue
 			}
@@ -381,23 +432,24 @@ func (p *Panel) ensureBackfill() {
 			}
 			wg.Add(1)
 			sem <- struct{}{}
-			go func(name string) {
+			go func(name, version string) {
 				defer wg.Done()
 				defer func() { <-sem }()
 				cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				d, err := dfn(cctx, name)
+				d, err := dfn(cctx, name, version)
 				p.detailMu.Lock()
 				// 0.6.313 B4：写入记时刻 + 顺手清理过期条目
 				p.purgeExpiredDetailsLocked()
+				k := panelDetailKey(name, version)
 				if err == nil && d != nil {
-					p.detailCache[name] = detailEntry{detail: *d, ok: true, at: time.Now()}
-				} else if _, done := p.detailCache[name]; !done {
+					p.detailCache[k] = detailEntry{detail: *d, ok: true, at: time.Now()}
+				} else if _, done := p.detailCache[k]; !done {
 					// 仅首记失败（ok=false），保留下一轮重试机会
-					p.detailCache[name] = detailEntry{detail: panel.PanelDetail{AppName: name}, ok: false, at: time.Now()}
+					p.detailCache[k] = detailEntry{detail: panel.PanelDetail{AppName: name}, ok: false, at: time.Now()}
 				}
 				p.detailMu.Unlock()
-			}(n)
+			}(n.name, n.version)
 		}
 		wg.Wait()
 	}()
@@ -525,7 +577,7 @@ func (s *Server) runPanelInstall(ctx context.Context, appName string, pparams pa
 	if s.Panel != nil {
 		// 0.6.253：detailFn 已包 OAuth 免登录通道（WireOfficialOAuth），
 		// 0.6.255：纯 OAuth（未连接时返回「未连接」错误，走 progress 提示）。
-		detail, err := s.Panel.detailFn(ctx, appName)
+		detail, err := s.Panel.detailFn(ctx, appName, "")
 		if err != nil {
 			progress(fmt.Sprintf("获取依赖信息失败（%s），继续尝试安装…", err.Error()), 3)
 		} else {
@@ -694,18 +746,19 @@ func (s *Server) panelDownloadOnly(ctx context.Context, appName, sourceID, versi
 // panelDetail GET /api/apps/{key}/panel-detail：官方应用详情 + 依赖 + 建议卷。
 // 详情优先走 ensureBackfill 的常驻缓存（warm 后零网络，打开详情不再「卡一下」）；
 // 缓存未命中（首开/回填未完成）才实时请求面板，并把结果写回缓存。
-func (s *Server) panelDetail(w http.ResponseWriter, r *http.Request, appName string, catalog []AppInfo) {
+func (s *Server) panelDetail(w http.ResponseWriter, r *http.Request, appName, version string, catalog []AppInfo) {
 	var detail panel.PanelDetail
-	if d, ok := s.Panel.detailGet(appName); ok {
+	if d, ok := s.Panel.detailGet(appName, version); ok {
 		detail = d
 	} else {
 		// 0.6.255：走 OAuth 包装的 detailFn（未连接时透传「未连接」错误）
-		d, err := s.Panel.detailFn(r.Context(), appName)
+		// 0.6.660：带目录版本，避免拿到同名的已装包记录（身份串源根因）
+		d, err := s.Panel.detailFn(r.Context(), appName, version)
 		if err != nil || d == nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
-		s.Panel.detailSet(appName, *d)
+		s.Panel.detailSet(appName, version, *d)
 		detail = *d
 	}
 	// 依赖同名条目（目录里已有的同名应用，供「用已有的」选择）：

@@ -188,6 +188,11 @@ type AppInfo struct {
 	// ""=无冲突 / same=同源同版本 / lineage=可验证同宗 / different=不同源构建 /
 	// official=已装卡为官方平台应用。仅详情下发（组>1 且本卡未装时非空）。
 	InstallConflict string `json:"install_conflict,omitempty"`
+	// Attribution（2026-12-11）：已装规范卡归属证据——
+	// platform=平台登记 / ledger=安装账本 / version=版本唯一命中 /
+	// distributor=发行者平票裁决 / ambiguous=证据不唯一（保持现状）。
+	// 仅组内多卡时下发；单卡组为空。
+	Attribution string `json:"attribution,omitempty"`
 }
 
 // SameNameEntry 同名组条目（详情页候选表 + 安装冲突判定数据源）。

@@ -223,7 +223,8 @@ export function reportShareDiag(
 }
 
 /** 0.6.633：上报动作类型（与后端日志 `a=` 字段对应）。 */
-export type ShareAction = 'save' | 'copy' | 'share' | 'probe' | 'probe2'
+/** 0.6.663：新增 download（设置页备份下载走真实 URL 后的 diag 上报）。 */
+export type ShareAction = 'save' | 'copy' | 'share' | 'probe' | 'probe2' | 'download'
 
 /** 系统分享（Web Share API Level 2）：需要 https 安全上下文 + 支持 files 的实现。 */
 export function canSharePoster(): boolean {

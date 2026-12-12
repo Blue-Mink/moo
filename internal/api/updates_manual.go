@@ -14,7 +14,13 @@ package api
 import (
 	"net/http"
 	"sort"
+	"strings"
+
+	"moo/internal/platform"
 )
+
+// listInstalledForManual 单测可替换（默认走平台 daemon）。
+var listInstalledForManual = platform.ListInstalled
 
 type manualUpdateItem struct {
 	App         string `json:"app"`
@@ -50,6 +56,28 @@ func manualReasonLabel(reason string) string {
 // 返回当前处于「需人工处理」静默期的应用清单，按到期时间升序（先解禁的在前）。
 func (s *Server) listManualUpdates(w http.ResponseWriter, r *http.Request) {
 	skips := s.autoUpdateSkips()
+	// 0.6.664（用户实报：应用自动/手动更新完，「需手动处理」横幅还残留）：
+	// 负缓存按「目标版本+sha」记 TTL（最长 12h），而**手动更新**（Moo 界面、
+	// 官方应用中心、另一台设备）走不到自动通道里的 clearAutoUpdateWizardSkip。
+	// 这里每次读取都用平台已装版本做一次真相核对：已装 >= 条目目标版本（或应用
+	// 已不在已装列表）→ 该判定早已失效，直接从缓存删掉并落盘，不再展示。
+	// 取不到已装列表（平台不可用）时保守放行：宁可多显示，不误删。
+	if len(skips) > 0 {
+		installed := map[string]string{}
+		known := false
+		if list, err := listInstalledForManual(r.Context()); err == nil {
+			known = true
+			for _, a := range list {
+				installed[strings.ToLower(a.AppName)] = strings.TrimSpace(a.Version)
+			}
+		}
+		if stale := staleSkipKeys(skips, installed, known); len(stale) > 0 {
+			for _, k := range stale {
+				delete(skips, k)
+			}
+			s.saveAutoUpdateSkips(skips)
+		}
+	}
 	// 用户已「忽略更新」的应用不计入本队列（2026-11-27）：判定与目录构建期的
 	// applyIgnoredUpdates 同源（config.UpdateIgnored 按 AppName 精确匹配），
 	// 所以卡片显示「已忽略」时横幅数字必然同步减一。这里**不删**负缓存条目：
@@ -99,4 +127,35 @@ func (s *Server) listManualUpdates(w http.ResponseWriter, r *http.Request) {
 		return items[i].App < items[j].App
 	})
 	writeJSON(w, map[string]any{"count": len(items), "items": items})
+}
+
+// staleSkipKeys 0.6.664：按平台已装版本找出「判定已失效」的负缓存 key。
+//
+// 已失效 = 应用已不在已装列表，或已装版本 >= 条目记录的目标版本（更新已完成，
+// 不管是自动、手动点更新、还是去官方应用中心升的）。
+// known=false（平台不可用）或已装版本为空串时一律不判失效——宁可横幅多留一会儿，
+// 也不能因为读不到版本就清掉真正需要人工处理的条目。
+func staleSkipKeys(skips map[string]autoUpdateSkipEntry, installed map[string]string, known bool) []string {
+	if !known || len(skips) == 0 {
+		return nil
+	}
+	out := make([]string, 0, 4)
+	for k, e := range skips {
+		if e.App == "" {
+			out = append(out, k)
+			continue
+		}
+		v, ok := installed[strings.ToLower(e.App)]
+		if !ok {
+			out = append(out, k) // 已卸载：不再需要提示去更新
+			continue
+		}
+		if v == "" || e.Version == "" {
+			continue // 版本不可比：保守保留
+		}
+		if compareVersions(v, e.Version) >= 0 {
+			out = append(out, k)
+		}
+	}
+	return out
 }

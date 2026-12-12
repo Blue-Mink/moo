@@ -56,7 +56,9 @@ func TestMergeOfficialCards336_InstalledState(t *testing.T) {
 	}
 }
 
-// ③ 官方卡缺简介/开发者/发布者时从同名社区卡回填；官方非空值不被覆盖
+// ③ 官方卡缺简介时从**同版本**同名社区卡回填；身份字段（开发者/发布者）
+// 永不从社区卡借（0.6.659：同名不同源常是别人的 fork——magpie 官方卡被贴上
+// Blue-Mink 发行）；官方非空值不被覆盖
 func TestMergeOfficialCards336_BackfillFromCommunity(t *testing.T) {
 	comm := c336Card("foo@fnos-store", "foo", "Foo", "fnos-store", "1.0.0")
 	comm.Description = "community desc"
@@ -67,9 +69,11 @@ func TestMergeOfficialCards336_BackfillFromCommunity(t *testing.T) {
 	official := []AppInfo{c336Card("foo@fnos-official", "foo", "Foo", OfficialSourceID, "1.0.0")}
 	got := mergeOfficialCards(out, official, map[string]platform.InstalledApp{})
 	off := got[len(got)-1]
-	if off.Description != "community desc" || off.Maintainer != "comm-maint" ||
-		off.MaintainerURL != "https://github.com/comm" || off.Distributor != "comm-dist" {
-		t.Fatalf("官方卡空字段应从社区卡回填：%+v", off)
+	if off.Description != "community desc" {
+		t.Fatalf("同版本社区简介应回填官方卡：%+v", off)
+	}
+	if off.Maintainer != "" || off.MaintainerURL != "" || off.Distributor != "" || off.DistributorURL != "" {
+		t.Fatalf("身份字段不得从社区卡借（0.6.659）：%+v", off)
 	}
 	// 官方值优先：非空不被社区覆盖
 	official2 := []AppInfo{{

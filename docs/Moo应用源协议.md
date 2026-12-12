@@ -235,8 +235,13 @@ GitHub 系统一成 `github.com/owner/repo` → 得到「源 key」与已配置�
 | `网络工具` | `network` | 网络、代理、DNS |
 | `浏览器` | `browser` | 浏览器类 |
 | `驱动` | `driver` | 硬件驱动 |
+| `数据库` | `database` | MySQL/PostgreSQL/Redis 等数据库与管理客户端 |
+| `监控运维` | `monitoring` | Grafana/Zabbix/Uptime Kuma 等监控告警 |
+| `通讯通知` | `messaging` | Bark/Gotify/ntfy/TeamSpeak 等消息推送与通讯 |
+| `容器虚拟化` | `virtualization` | Podman/虚拟机管理/容器面板 |
+| `安防监控` | `surveillance` | Frigate/EasyNVR/ONVIF 等 NVR 与摄像头 |
 
-> 共 **13 类**（客户端筛选胶囊同此口径）。源里的 `系统工具` / `system` 标签由 Moo 归入 `开发工具`（`devtools`），**不要**再把 `system` 当作独立分类写出。
+> 共 **18 类**（客户端筛选胶囊同此口径，按各类当前应用数降序展示）。`系统工具` / `工具` / `system` 标签不再归入 `开发工具`：Moo 先按名称/简介关键词判领域，判不出时落 `实用效率`（`efficiency`）。`开发工具` 只收编程/服务器/运维工具。
 
 ### 4.4 作者 / 发布者 / 源作者（三者不同）
 

@@ -27,6 +27,8 @@ import WizardDialog from "./WizardDialog";
 import { auroraFor } from "./ViewModeGrids";
 // D3（0.6.579）：同名候选表 + 「原项目源」提示（只提示不合并）
 import SameNamePanel from "./SameNamePanel";
+// 0.6.659：同组已装他源探测（详情页「已装他源」/版本行副注）
+import { sameNameInstalledElsewhere } from '@/lib/sameName';
 import { ContentExpandSheet, ExpandButton } from "./ContentExpandSheet";
 // P1-4 已下架：详情红条 + 强制忽略 aurora 底板 + 主操作位语义
 import DelistBanner from './DelistBanner';
@@ -1054,6 +1056,9 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
   if (!app) return null;
 
   const isInstalled = app.installed;
+  // 0.6.659（magpie 身份/内容串源收尾）：本卡未装，但同组里有一张已装的
+  // 他源卡 → 状态位写「已装他源」、版本行不写「(最新)」（避免「明明装了却显示未安装」）。
+  const otherInstalled = isInstalled ? null : sameNameInstalledElsewhere(app);
   // 0.6.363（用户定稿）：主操作/更新徽章只认「有效更新」（未忽略），与 ⋯ 菜单口径一致
   // P1-4：下架应用停止分发 → 不显示更新（即使后端仍报 has_update）
   const canUpdate = hasActiveUpdate(app) && !app.blacklisted;
@@ -1464,6 +1469,13 @@ mdsSim && "mds-sim")}>
                   <Circle className={`h-2 w-2 shrink-0 ${getStatusColor(app.status)}`} />
                   <span>{getStatusText(app.status)}</span>
                 </div>
+              ) : (otherInstalled || app.install_conflict) ? (
+                <span
+                  className="text-xs text-muted-foreground/70 whitespace-nowrap"
+                  title={otherInstalled ? `已安装其他来源 v${otherInstalled.version || '-'}` : '已安装其他来源'}
+                >
+                  已装他源
+                </span>
               ) : (
                 <span className="text-xs text-muted-foreground/70">未安装</span>
               )}
@@ -1840,7 +1852,12 @@ mdsSim && "mds-sim")}>
               ) : (
                 <span>{availableVersionLabel(app) ? `v${availableVersionLabel(app)}` : (isInstalled ? `v${installedVersionLabel(app) || '-'}` : '-')}</span>
               )}
-              {!isInstalled && (
+              {/* 0.6.659：同组已装他源 / 安装冲突时不再标「(最新)」——
+                  用户看的这张卡没装，写「最新」会误导成「本机没装过」。
+                  0.6.665（用户要求）：已装他源的**版本信息不再挂在版本行尾**，
+                  改到下方「同名卡片」区（候选行标注各自的已装版本 + 折叠标题上
+                  给一枚「已装其他来源 v…」）；此处只保留"是否标(最新)"的判断。 */}
+              {!isInstalled && !otherInstalled && !app.install_conflict && (
                 <span className="text-muted-foreground text-xs">(最新)</span>
               )}
             </div>
@@ -2065,7 +2082,7 @@ mdsSim && "mds-sim")}>
                  0.6.552（用户令）：框内不再用浅底分层，直接透出卡片底色。 */
               <div className="relative">
               {/* 0.6.599（用户令）：框左上角展开按钮 → 从底部升起全屏阅读 */}
-              <ExpandButton label="展开 README" onClick={() => setExpandSection('readme')} />
+              <ExpandButton label="展开 README" collapseLabel="收起 README" expanded={expandSection === 'readme'} onClick={() => setExpandSection(expandSection === 'readme' ? null : 'readme')} />
               <div className="my-2 max-h-[24rem] sm:max-h-[28rem] overflow-y-auto overscroll-contain no-scrollbar rounded-xl border border-border/50 px-4 pb-3 pt-8">
               <div onErrorCapture={handleReadmeImgError} onClick={onRichImageClick} onMouseOver={onRichImageHover} className="markdown-body text-sm leading-relaxed text-foreground/90 prose prose-sm dark:prose-invert max-w-none
                 [&_img]:max-w-full [&_img]:rounded-lg [&_h1]:text-lg [&_h2]:text-base [&_h3]:text-sm [&_h1]:mt-4 [&_h1]:mb-2 [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h3]:mt-2 [&_h3]:mb-1
@@ -2144,7 +2161,7 @@ mdsSim && "mds-sim")}>
                   0.6.552（用户令）：框内底色与主卡片一致（去掉浅底分层）。 */}
               <div className="relative">
               {/* 0.6.599（用户令）：框左上角展开按钮 → 从底部升起全屏阅读 */}
-              <ExpandButton label="展开更新日志" onClick={() => setExpandSection('changelog')} />
+              <ExpandButton label="展开更新日志" collapseLabel="收起更新日志" expanded={expandSection === 'changelog'} onClick={() => setExpandSection(expandSection === 'changelog' ? null : 'changelog')} />
               <div className="my-2 max-h-[24rem] sm:max-h-[28rem] overflow-y-auto overscroll-contain no-scrollbar rounded-xl border border-border/50 px-4 pb-3 pt-8">
                 <ChangelogList entries={entries} highlightLatest={app.has_update && !app.blacklisted} />
               </div>
