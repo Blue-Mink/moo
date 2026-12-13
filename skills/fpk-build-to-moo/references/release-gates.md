@@ -8,6 +8,15 @@
 - 记录回滚点：上一版 commit / tag / FPK / 数据备份路径。
 - 禁止 `git add -A`；提交用显式文件清单。
 
+## 0.5 构建门（0.6.667 起，发布构建唯一入口）
+- **必须** `bash build_release.sh [all|x86|arm]`；它内部设 `MOO_RELEASE=1`，先要求工作树全净，构建后复核
+  `go version -m`：不得出现 `+dirty`、`vcs.modified` 必须为 false、`vcs.revision` 必须等于 HEAD；**缺 vcs 戳（如 `-buildvcs=false`）同样视为失败**。
+- 先用 `bash build_release.sh --check` 预检（不构建）；不干净就**先提交**（含 `internal/api/changelog_current.json`、
+  `internal/reco/snapshots.json`、`internal/api/default_blacklist.json` 等生成物），再构建。
+- **禁止**把 `bash build.sh all`（不带 `MOO_RELEASE=1`）当作发布构建——0.6.666 就是这样产出了
+  `v0.6.653-...+dirty` 的二进制（17:29 构建，20:10 才提交），事后无法从 tag 复现。
+- `build.sh` 已收紧：`MOO_RELEASE=1` 在非 git 目录直接失败；发布模式构建改动工作树或产出 `+dirty` 一律 error。
+
 ## 1. 脱敏门（0 命中才放行）
 - 扫描对象：`SKILL.md`、`README.md`、`INSTALL.md`、`references/`、`templates/`、`scripts/` 以及要发布的 release 正文/索引。
 - 模式至少覆盖：真实内网 IPv4、内网域名、账号/仓库名、个人邮箱、GitHub token 前缀（ghp / github_pat / gho / ghs，各自后接下划线）/ API key（sk- 前缀）、私钥块、`password/token/secret/api_key` 赋值、私有工作区路径、未发布构件的 64-hex 哈希。

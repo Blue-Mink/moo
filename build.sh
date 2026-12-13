@@ -59,6 +59,10 @@ if command -v git >/dev/null 2>&1 && git -C "$SCRIPT_DIR" rev-parse --git-dir >/
     fi
     [ "${MOO_RELEASE:-0}" = "1" ] && info "MOO_RELEASE=1：工作树干净，发布会话不带 +dirty"
 fi
+# N2 修复（2026-12-13）：非 git 环境里上面的守卫会整块跳过 → MOO_RELEASE=1 静默放行。
+if [ "${MOO_RELEASE:-0}" = "1" ] && [ "$IS_GIT" != "1" ]; then
+    error "MOO_RELEASE=1 需要 git 工作树（否则无法校验脏树/生成物，二进制可能带 +dirty）。请在 git checkout 内构建，或改用非发布模式。"
+fi
 
 # ── Step 0: fnpack ──────────────────────────────────────────────────────────
 if [ ! -x "$FNPACK" ]; then
@@ -303,13 +307,20 @@ if [ "$IS_GIT" = "1" ]; then
     DIRTY_AFTER=$(git -C "$SCRIPT_DIR" status --porcelain | wc -l | tr -d ' ')
     info "工作树改动项：构建前 $DIRTY_BEFORE → 构建后 $DIRTY_AFTER"
     if [ "$DIRTY_AFTER" != "$DIRTY_BEFORE" ]; then
+        if [ "${MOO_RELEASE:-0}" = "1" ]; then
+            error "发布构建改动了工作树（$DIRTY_BEFORE → $DIRTY_AFTER）：先把生成物提交/还原后重建。"
+        fi
         warn "构建新增了 $((DIRTY_AFTER - DIRTY_BEFORE)) 项工作树改动（见上，通常是生成物）"
     fi
     VCS_STAMP=$(go version -m "$BUILD_DIR/moo-server-x86" 2>/dev/null | awk '/^[[:space:]]*mod[[:space:]]/{print $3; exit}')
     if [ -n "$VCS_STAMP" ]; then
         info "二进制模块戳记：$VCS_STAMP"
         case "$VCS_STAMP" in
-            *+dirty*) warn "该二进制带 +dirty（vcs.modified=true）：只可本地联调，不要当发布产物交付。";;
+            *+dirty*)
+                if [ "${MOO_RELEASE:-0}" = "1" ]; then
+                    error "发布构建产出了 +dirty 二进制（vcs.modified=true）：检查工作树/生成物后重建。"
+                fi
+                warn "该二进制带 +dirty（vcs.modified=true）：只可本地联调，不要当发布产物交付。";;
         esac
     fi
 fi
