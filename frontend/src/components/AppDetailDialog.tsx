@@ -1010,12 +1010,13 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
     setReadme(null);
     setReadmeError('');
     setReadmeMissing(false);
-    // 0.6.580：后端 README 走「软过期 + 非阻塞后台重验」——命中旧内容时响应带
-    // X-Readme-Stale: 1，这里在 2.5s 后自动补刷一次即可拿到新内容。
-    // 用户感知：详情页照旧秒开，README 区会在后台重验完成后自己变成最新版，
-    // 不需要手动刷新或清缓存。只补刷一次（isRetry），避免上游慢时反复打。
-    const load = (isRetry: boolean): Promise<void> => {
-      return apiFetch(assetUrl(app.key || app.appname, 'readme'))
+    // 0.6.580 起后端口 README 走「软过期 + 非阻塞后台重验」；0.6.667 修补刷：
+    // - 补刷请求带 cache-busting + no-store，避免被浏览器 5 分钟本地副本吃掉；
+    // - 补刷改为两档（2.5s / 7s）：后台重验预算 20s，单次 2.5s 经常还没回来；
+    // - 后端在退避窗内也会继续回 X-Readme-Stale: 1，这里据此决定是否再补刷。
+    const load = (attempt: number): Promise<void> => {
+      const bust = attempt === 0 ? '' : `&_r=${Date.now()}${attempt}`;
+      return apiFetch(assetUrl(app.key || app.appname, 'readme') + bust, { cache: 'no-store' })
         .then(async (r) => {
           if (!r.ok) {
             let msg = `README 加载失败（HTTP ${r.status}）`;
@@ -1034,10 +1035,13 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
         .then(({ text, stale }) => {
           if (cancelled) return;
           setReadme(text);
-          if (stale && !isRetry) {
-            window.setTimeout(() => {
-              if (!cancelled) load(true).catch(() => { /* 补刷失败保留旧内容 */ });
-            }, 2500);
+          if (stale) {
+            const delay = attempt === 0 ? 2500 : attempt === 1 ? 7000 : 0;
+            if (delay > 0) {
+              window.setTimeout(() => {
+                if (!cancelled) load(attempt + 1).catch(() => { /* 补刷失败保留旧内容 */ });
+              }, delay);
+            }
           }
         })
         .catch((e) => {
@@ -1049,7 +1053,7 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
           setReadmeError(e?.message || 'README 加载失败（源服务器不可达）');
         });
     };
-    load(false);
+    load(0);
     return () => { cancelled = true; };
   }, [app?.key, open, app?.has_readme]);
 

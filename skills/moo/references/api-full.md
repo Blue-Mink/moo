@@ -1,6 +1,6 @@
 # Moo HTTP API 全量文档
 
-> 版本基线：0.6.579（2026-11-28）· 适用架构：fnOS x86_64 / arm64（Go 后端 + React 前端单二进制服务）
+> 版本基线：**0.6.667**（2026-12-13）· 适用架构：fnOS x86_64 / arm64（Go 后端 + React 前端单二进制服务）
 >
 > 本文档覆盖 Moo 对外提供的全部 117 个 HTTP 端点，含请求/响应结构、SSE 事件协议、认证与安全模型、构建部署流程。文中不出现任何真实主机地址、凭据或令牌；示例一律使用占位符。
 
@@ -198,6 +198,8 @@ Moo 采用**两层防线**：
 - `error`：最近一次同步失败原因（成功时为空）。
 - `empty_streak`：连续 0 应用同步轮次（自动监测据此停用空源）。
 - `last_verdict` / `verdict_at`（0.6.579+）：源有效性判定结果（`alive` / `dead` / `uncertain`，表示直连与镜像是否都确认失效）与判定时间（unix 秒）；无判定记录时两字段都省略。
+- `disabled_by` / `fail_streak` / `last_error`（0.6.579+）：策略停用时 `disabled_by="auto-care"`；`fail_streak` 为连续**确定性失败**轮数（仅直连 404/410 或 care 判定永久失效、且镜像组全不可达才计数）；自动停用需 **≥5 轮且 ≥24h**（首轮失败时间仅内部持久化，不对外返回）。`last_error` 为最近一次失败原因；超时/5xx/限流只更新它，**不**计入 `fail_streak`（宁漏停不错停）。
+- `heal_capped` / `heal_count_30d` / `last_recovered_at`（0.6.579+）：停用后的低频自愈状态（每 **6h** 探测，**连续 2 次**探测到应用才恢复；30 天内最多自愈 **2** 次，超限后改为 24h 一次「只探不启」，`heal_capped=true`）。
 - `overlap_*`（0.6.326z）：**源重合率（只读信号，绝不影响任何源的状态）**——该源与
   「最相似的对方源」的应用名/版本重合情况，用于让「同 owner 且 `fork=false` 的整仓
   复制源」可见（这是溯源判定（`lineage`）看不到的盲点）。口径与 FnDepot 对齐：
@@ -525,7 +527,11 @@ unknown（6h）/ channel（2h，需连续两次命中才算数）四类条目，
 `asset` 查询参数：
 - `type=icon`：应用图标（本地缓存优先，miss 时代理抓取；源数据 URL 受 SSRF 防护：仅公共地址）。
 - `type=preview&index=N`：第 N 张预览图（同样缓存 + 防护）。
-- `type=readme`：README 渲染源（`u` 传原始 URL，30s 超时透传，失败回退占位）。
+- `type=readme`：README 渲染源（`u` 传原始 URL，8s 超时透传，失败回退占位）。
+  **缓存与响应头（0.6.580 起 SWR，0.6.667 收敛）**：内存 1h + 磁盘 7 天两级缓存，内容未到 1h 直接命中；
+  软过期时**立即返回旧正文**并带 `X-Readme-Stale: 1` 与 `Cache-Control: no-cache, max-age=0`，
+  后台异步重验（预算 20s，失败固定 5 分钟退避）；新内容带 `Cache-Control: public, max-age=300`。
+  前端据 `X-Readme-Stale` 约 2.5s / 7s 两次带 cache-busting 补刷。
 
 ---
 

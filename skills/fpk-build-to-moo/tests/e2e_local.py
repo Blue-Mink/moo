@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -107,12 +108,27 @@ def synthetic_fpk(src: Path, out_dir: Path, name: str) -> Path:
 
 
 def build_fpk(src: Path, out_dir: Path, suffix: str) -> tuple[Path, str]:
-    if shutil.which("fnpack"):
-        r = subprocess.run(["fnpack", "build", "-d", str(src)], cwd=out_dir,
-                           text=True, capture_output=True, timeout=120)
-        if r.returncode != 0:
-            raise RuntimeError(f"fnpack build failed ({suffix}): {r.stdout[-400:]} {r.stderr[-400:]}")
-        fpk = next(out_dir.glob("*.fpk"))
+    fnpack = shutil.which("fnpack")
+    if fnpack:
+        # fnpack 依赖 HOME/XDG_CONFIG_HOME 定位证书；无证书时静默返回 0 且不产包。
+        env = dict(os.environ)
+        env.setdefault("HOME", tempfile.mkdtemp(prefix="fnpack-home-"))
+        env.setdefault("XDG_CONFIG_HOME", os.path.join(env["HOME"], ".config"))
+        os.makedirs(env["XDG_CONFIG_HOME"], exist_ok=True)
+        base = [fnpack, "build", "-d", str(src)]
+        log = ""
+        fpk = None
+        for extra in ([], ["--nosign"]):
+            r = subprocess.run(base + extra, cwd=out_dir, env=env,
+                               text=True, capture_output=True, timeout=120)
+            log = f"rc={r.returncode} {r.stdout[-400:]} {r.stderr[-400:]}"
+            fpk = next(out_dir.glob("*.fpk"), None)
+            if r.returncode == 0 and fpk:
+                break
+            if "certificate is not configured" not in (r.stdout + r.stderr):
+                break
+        if not (r.returncode == 0 and fpk):
+            raise RuntimeError(f"fnpack build failed ({suffix}): {log}")
         target = out_dir / f"{APP}_{suffix}.fpk"
         if fpk != target:
             fpk.rename(target)

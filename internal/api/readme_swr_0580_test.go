@@ -190,7 +190,8 @@ func TestReadmeSWR_FetchFailKeepsOld_0580(t *testing.T) {
 	if _, _, ok, stale := st.GetMeta(key); !ok || !stale {
 		t.Fatal("失败时时刻不应推进（仍应为软过期）")
 	}
-	// 失败退避：退避窗内的下一次请求不得再打上游，也不应再带 X-Readme-Stale。
+	// 失败退避：退避窗内的下一次请求不得再打上游；但正文仍是旧内容，
+	// 0.6.667 起必须继续带 X-Readme-Stale（前端据此继续补刷）。
 	before := hits.Load()
 	rec2 := httptest.NewRecorder()
 	if served, _ := s.serveReadmeURL(rec2, httptest.NewRequest(http.MethodGet, "/asset", nil), u, false); !served {
@@ -199,8 +200,12 @@ func TestReadmeSWR_FetchFailKeepsOld_0580(t *testing.T) {
 	if got := hits.Load(); got != before {
 		t.Fatalf("退避窗内不应再打上游：before=%d after=%d", before, got)
 	}
-	if rec2.Header().Get("X-Readme-Stale") != "" {
-		t.Fatal("退避期间不应再提示前端补刷")
+	if rec2.Header().Get("X-Readme-Stale") != "1" {
+		t.Fatalf("退避期间正文仍是旧内容，应继续带 X-Readme-Stale 头，实际=%q",
+			rec2.Header().Get("X-Readme-Stale"))
+	}
+	if cc := rec2.Header().Get("Cache-Control"); cc != "no-cache, max-age=0" {
+		t.Fatalf("旧内容 Cache-Control=%q，期望 no-cache, max-age=0", cc)
 	}
 }
 
@@ -232,7 +237,7 @@ func TestReadmeSWR_ResetClears_0580(t *testing.T) {
 func TestServeReadme_Etag304_0580(t *testing.T) {
 	body := []byte("# etag-body\n")
 	rec := httptest.NewRecorder()
-	serveReadme(rec, httptest.NewRequest(http.MethodGet, "/asset", nil), body, "text/markdown", "")
+	serveReadme(rec, httptest.NewRequest(http.MethodGet, "/asset", nil), body, "text/markdown", "", false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("首次应 200，实际 %d", rec.Code)
 	}
@@ -243,10 +248,19 @@ func TestServeReadme_Etag304_0580(t *testing.T) {
 	if etag == "" {
 		t.Fatal("缺少 ETag")
 	}
+	// 0.6.667：stale=true 时不得带 max-age（否则浏览器本地副本挡住补刷）。
+	recS := httptest.NewRecorder()
+	serveReadme(recS, httptest.NewRequest(http.MethodGet, "/asset", nil), body, "text/markdown", "", true)
+	if cc := recS.Header().Get("Cache-Control"); cc != "no-cache, max-age=0" {
+		t.Fatalf("stale 响应 Cache-Control=%q，期望 no-cache, max-age=0", cc)
+	}
+	if recS.Header().Get("ETag") != etag {
+		t.Fatal("stale 与 fresh 的 ETag 必须一致（避免无意义重传）")
+	}
 	req := httptest.NewRequest(http.MethodGet, "/asset", nil)
 	req.Header.Set("If-None-Match", etag)
 	rec2 := httptest.NewRecorder()
-	serveReadme(rec2, req, body, "text/markdown", "")
+	serveReadme(rec2, req, body, "text/markdown", "", false)
 	if rec2.Code != http.StatusNotModified {
 		t.Fatalf("命中 ETag 应 304，实际 %d", rec2.Code)
 	}
@@ -256,7 +270,7 @@ func TestServeReadme_Etag304_0580(t *testing.T) {
 	req3 := httptest.NewRequest(http.MethodGet, "/asset", nil)
 	req3.Header.Set("If-None-Match", `W/"deadbeef"`)
 	rec3 := httptest.NewRecorder()
-	serveReadme(rec3, req3, body, "text/markdown", "")
+	serveReadme(rec3, req3, body, "text/markdown", "", false)
 	if rec3.Code != http.StatusOK || rec3.Body.Len() == 0 {
 		t.Fatalf("ETag 不匹配应 200 且有正文: code=%d len=%d", rec3.Code, rec3.Body.Len())
 	}

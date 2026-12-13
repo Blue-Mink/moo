@@ -1667,11 +1667,13 @@ func (s *Server) serveReadmeURL(w http.ResponseWriter, r *http.Request, rawURL s
 				}
 				return b, mime, true
 			}
-			if st.Revalidate(cacheKey, fetch) {
-				w.Header().Set("X-Readme-Stale", "1")
-			}
+			// 0.6.667：无论重验是否真的发起（退避/并发额度满），只要正文是旧内容
+			// 就打 stale 头——否则前端把「没有头」当成已是最新，从此不再补刷。
+			// 补刷本身带 cache-busting，不会命中浏览器缓存。
+			st.Revalidate(cacheKey, fetch)
+			w.Header().Set("X-Readme-Stale", "1")
 		}
-		serveReadme(w, r, body, ct, base)
+		serveReadme(w, r, body, ct, base, stale)
 		return true, false
 	}
 	if st.IsNegative(cacheKey) {
@@ -1688,12 +1690,12 @@ func (s *Server) serveReadmeURL(w http.ResponseWriter, r *http.Request, rawURL s
 			body = rewriteRelImages(body, readmeWinnerBase(winner))
 		}
 		st.Put(cacheKey, body, mime)
-		serveReadme(w, r, body, mime, base)
+		serveReadme(w, r, body, mime, base, false)
 		return true, false
 	}
 	if body, ct, ok := st.Get(cacheKey); ok && !looksLikeWebPage(body) {
 		// 竞速失败回退旧缓存：保持 Get（不做软过期重验，避免失败路径再排队）。
-		serveReadme(w, r, body, ct, base)
+		serveReadme(w, r, body, ct, base, false)
 		return true, false
 	}
 	if isDead {
@@ -2076,12 +2078,19 @@ func servePreview(w http.ResponseWriter, body []byte, ct string) {
 // 「README 已更新、详情页还是旧缓存」的主因是浏览器 1h 不回源叠加服务端
 // 7 天不校验；现在 5min 后浏览器必回源，服务端软过期（1h）后台重验，
 // 未变时回 304 省流量。
-func serveReadme(w http.ResponseWriter, r *http.Request, body []byte, ct string, readmeBase string) {
+func serveReadme(w http.ResponseWriter, r *http.Request, body []byte, ct string, readmeBase string, stale bool) {
 	body = rewriteRelImages(body, readmeBase)
 	sum := sha1.Sum(body)
 	etag := `W/"` + hex.EncodeToString(sum[:]) + `"`
 	w.Header().Set("Content-Type", normalizeReadmeCT(ct))
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	if stale {
+		// 0.6.667：旧内容绝不能带 max-age——否则浏览器在 5 分钟里直接用本地
+		// 副本（ETag 304），前端 2.5s 补刷请求根本到不了后端，用户一直看旧版。
+		// no-cache 表示「可以缓存但每次必须回源校验」，ETag 未变时仍是 304。
+		w.Header().Set("Cache-Control", "no-cache, max-age=0")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=300")
+	}
 	w.Header().Set("ETag", etag)
 	// If-None-Match 命中（含弱比较 / 多值 / "*"）→ 304 不写正文。
 	if r != nil {
