@@ -52,7 +52,7 @@
       },
       {
         "type": "file",
-        "field": "wizard_download_dir",
+        "field": "wizard_download_dir_pick",
         "label": "FPK 下载目录",
         "directory": true,
         "helpText": "可选：选择存放 FPK 安装包的文件夹；留空使用 Moo 默认目录（应用数据/downloads）。请选择普通共享文件夹。"

@@ -24,11 +24,16 @@ apply_port "${wport}"
 # 许可仅在「向导确实运行」时强制（平台会把全部 wizard 字段作为同名
 # 环境变量传入；appcenter-cli / 非交互安装不传）——避免误伤 CLI/升级。
 wizard_ran=0
+# 0.6.683：目录选择器必须用独立字段 wizard_download_dir_pick。0.6.680–0.682
+# 曾把旧 wizard_download_dir 从 text 改为 file，平台升级时会拿旧 app_env 里的
+# 相对值 downloads 按 file 校验并拒绝（Code 10000: file wizard_download_dir
+# must be an absolute path）。旧字段只保留读取兼容，新向导不再声明它。
+[ -n "${wizard_download_dir_pick+x}" ] && wizard_ran=1
 [ -n "${wizard_download_dir+x}" ] && wizard_ran=1
 [ -n "${wizard_license_agree+x}" ] && wizard_ran=1
 [ -n "${wizard_access_port+x}" ] && wizard_ran=1
 [ -n "${wizard_log_path+x}" ] && wizard_ran=1
-wdir="${wizard_download_dir:-downloads}"
+wdir="${wizard_download_dir_pick:-${wizard_download_dir:-downloads}}"
 case "${wdir}" in
     ..|../*|*/..|*/../*)
         echo "下载目录不合法：${wdir}（不允许包含 ..）" > "${TRIM_TEMP_LOGFILE}"

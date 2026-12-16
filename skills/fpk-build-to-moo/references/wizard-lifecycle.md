@@ -21,7 +21,7 @@
 
 每份都是“步骤数组”：`[{"stepTitle":"...","items":[...]}]`。item 通用字段：
 `type`、`field`、`label`、`initValue`（字符串）、`options`、`rules`、`helpText`。
-类型：`text` `password` `radio` `checkbox` `select` `switch` `tips`。
+类型：`text` `password` `radio` `checkbox` `select` `switch` `tips` `file`（`directory:true` 选文件夹，`accept` 过滤后缀）。
 规则：`required` / `min` / `max` / `len` / `pattern`（JS 正则）。
 
 ## 2. 安装向导
@@ -56,6 +56,7 @@
 - 面板安装与 CLI 安装的键名可能不同（如 `wizard_access_port` / `access_port`）；回调要**双收**：
   `PORT="${wizard_access_port:-${access_port:-8080}}"`。
 - `initValue` 一律写字符串；`radio`/`select` 的值也用字符串（`"true"`/`"false"`，不要布尔）。
+- **不要给已发布的向导字段改 `type`（尤其 `text`→`file`）**：平台升级时会拿旧 `app_env` 的向导值按**新包**字段类型校验。0.6.680–0.682 把 `wizard_download_dir` 从 text 改 file，旧值 `downloads` 被平台按 file 规则以 `Code 10000: file wizard_download_dir must be an absolute path` 拒绝，所有老安装都升不上来。需要文件夹选择器时用**新字段名**（如 `wizard_download_dir_pick`），新向导不再声明旧字段，回调里同时兼容旧字段读取。
 
 ### 2.2 非交互安装
 ```bash

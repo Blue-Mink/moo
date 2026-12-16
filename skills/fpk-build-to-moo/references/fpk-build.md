@@ -272,7 +272,7 @@ Moo 额外使用 `"api-scope": ["trim.app.center"]`（平台注入 `TRIM_API_TOK
 
 - **`field` 就是环境变量名**：自定义字段直接写 `wizard_access_port`，回调读 `${wizard_access_port}`；平台不会再自动加 `wizard_` 前缀。
 - `initValue` 一律写字符串；`radio`/`select` 用 `options`；`tips` 不需要 `field`。
-- 类型：`text` `password` `radio` `checkbox` `select` `switch` `tips`；规则：`required` / `min` / `max` / `len` / `pattern`。
+- 类型：`text` `password` `radio` `checkbox` `select` `switch` `tips` `file`（`directory:true` 选文件夹，`accept` 过滤后缀）；规则：`required` / `min` / `max` / `len` / `pattern`。**已发布字段不得改类型**（`text`→`file` 会让平台按新类型校验旧 `app_env` 值并拒绝升级）；换文件夹选择器请用新字段名。
 - **UI 规则不是安全边界**：callback 里必须二次校验端口 1–65535、路径禁 `..`、日志路径是文件且目录可建可写、目录 700/文件 600。
 - 非交互安装用 `appcenter-cli install-fpk <fpk> --env <file>`，文件每行 `KEY=VALUE`（如 `wizard_license_agree=同意`）；传字符串会报 `Something wrong with environment variables`；重装必须照抄首次的 env。
 - `wizard_*` 只在 callback 可用；`install_init` 不能假设有向导值。`config_init` 要输出当前真实值覆盖 `initValue`；`config_callback` 要 apply→restart→同步 AppCenter DB。
