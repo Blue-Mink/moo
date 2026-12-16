@@ -272,6 +272,8 @@ func main() {
 	pipe := pipeline.New(srcMgr, dataDir+"/staging", dlDir)
 	// 2026-12-11：安装账本（同名应用归属证据）。缓存语义，损坏/缺失自动降级。
 	attrLedger := attribution.New(dataDir)
+	// 2026-12-14：已装包归属事实（manifest 作者）落盘，归属裁决优先采信（A+B 修复）。
+	installedMeta := attribution.NewInstalledMeta(dataDir)
 	pipe.SetLedger(attrLedger)
 	// 0.6.617：配置的下载目录不可写（卷未挂载/只读/配额满）时回退到数据目录，
 	// 用户至少还能装上；设置页会同时给出红字提示。
@@ -280,19 +282,20 @@ func main() {
 	pipe.Gate = gate
 
 	srv := &api.Server{
-		Version:   Version,
-		StartedAt: time.Now(),
-		Cfg:       cfg,
-		Src:       srcMgr,
-		Tasks:     tasks,
-		Ops:       ops,
-		Pipe:      pipe,
-		Attr:      attrLedger,
-		WebFS:     webdist.Dist,
-		Mirrors:   api.NewMirrorMonitor(),
-		Panel:     api.NewPanel(cfg),
-		SysUpdate: sysupdate.New(),
-		Official:  official.NewManager(dataDir),
+		Version:       Version,
+		StartedAt:     time.Now(),
+		Cfg:           cfg,
+		Src:           srcMgr,
+		Tasks:         tasks,
+		Ops:           ops,
+		Pipe:          pipe,
+		Attr:          attrLedger,
+		InstalledMeta: installedMeta,
+		WebFS:         webdist.Dist,
+		Mirrors:       api.NewMirrorMonitor(),
+		Panel:         api.NewPanel(cfg),
+		SysUpdate:     sysupdate.New(),
+		Official:      official.NewManager(dataDir),
 	}
 	// 2026-11-26 B-SRC-LISTSYNC：源列表同步的运行痕迹 + 失败退避（死链不再
 	// 每小时重抓）。文件缺失/损坏 = 空状态，不阻塞启动。

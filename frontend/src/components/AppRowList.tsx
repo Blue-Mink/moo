@@ -2,7 +2,7 @@ import { opForApp } from '@/lib/appOpKey';
 import { canCancelOp } from '@/lib/appOpState';
 import React, { useEffect, useRef, useState } from 'react';
 import type { AppInfo, AppOperation } from '../api/client';
-import { availableVersionLabel, installedVersionLabel, appWebUrl, appDownloadLabel, appRoleBadges, appRoleLabel, descriptionPlainText, hasActiveUpdate } from '../api/client';
+import { availableVersionLabel, installedVersionLabel, appWebUrl, appDownloadNumberLabel, appRoleBadges, appRoleLabel, descriptionPlainText, hasActiveUpdate } from '../api/client';
 import { cn, formatSpeed, formatProgress } from '@/lib/utils';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
@@ -54,6 +54,8 @@ interface AppRowListProps {
   onUnignoreUpdate?: (app: AppInfo) => void;
   /** 行内 ⋯ 「安装本地包」完成后刷新目录与缓存计数 */
   onInstallDone?: () => void;
+  /** 0.6.671（用户令）：行内「⋯ 更多」分享 */
+  onShare?: (app: AppInfo) => void;
 }
 
 // 渐进渲染批量：首批只渲染这么多行，滚动接近底部再追加（同 AppList）。
@@ -69,7 +71,7 @@ const PAGE_SIZE = 48;
  */
 const AppRowList: React.FC<AppRowListProps> = ({
   apps, onInstall, onUpdate, onDetail, onCancelOp, appOperations, searchQuery, filterType, upgradeAllowed = true, onSourceFilter, onAuthorFilter, onDistributorFilter, onOpenApp, activeTerms, favoriteSet, onToggleFavorite, highlightKey, onControl, controlling,
-  onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone,
+  onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone, onShare,
 }) => {
   // 渐进渲染（与 AppCard 网格同款）：1624 行一次性挂载 + 每次交互全量
   // reconcile 是移动端「触屏反馈慢」的根因（实测点击→详情 356ms vs
@@ -142,7 +144,7 @@ const AppRowList: React.FC<AppRowListProps> = ({
         const hit = !!app.blacklisted;
         // 0.6.363（用户定稿）：只认「有效更新」（未忽略）；下架应用一律不显示更新
         const canUpdate = hasActiveUpdate(app) && !hit;
-        const downloadLabel = appDownloadLabel(app);
+        const downloadLabel = appDownloadNumberLabel(app);
         // "打开"目标：daemon appServiceInfo；无 Web 入口的应用不渲染按钮
         const openUrl = isInstalled ? appWebUrl(app) : null;
         // "打开"药丸：运行中且有 Web 入口；或处于可启动状态
@@ -156,6 +158,31 @@ const AppRowList: React.FC<AppRowListProps> = ({
         const canStart = canStartInList(app) && !!onControl;
         const controlBusy = app.status === 'starting' || app.status === 'stopping';
         const stateLabel = installedStateLabel(app);
+        const descPlain = descriptionPlainText(app.description || '');
+        const roleGroups = appRoleBadges(app);
+        const favoriteKey = app.key || app.appname;
+        const isFavorite = !!favoriteSet?.has(favoriteKey);
+        const favoriteButton = onToggleFavorite ? (
+          <button
+            data-testid="row-favorite"
+            onClick={(e) => { e.stopPropagation(); onToggleFavorite(app); }}
+            className={cn(
+              "relative -my-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full hit-40 transition-colors focus:outline-none focus-visible:outline-none",
+              isFavorite ? "text-amber-500" : "text-muted-foreground/50 hover:text-amber-500"
+            )}
+            title={isFavorite ? '取消收藏' : '收藏'}
+            aria-label={isFavorite ? `取消收藏 ${app.display_name}` : `收藏 ${app.display_name}`}
+            aria-pressed={isFavorite}
+          >
+            <Star className={cn("h-3.5 w-3.5", isFavorite && "fill-amber-400 text-amber-500")} />
+          </button>
+        ) : null;
+        const onPick = onSourceFilter || onAuthorFilter || onDistributorFilter;
+        const pillBase = "inline-flex items-start gap-1 rounded-full border px-2 py-[3px] max-w-full text-xs leading-[17px] font-normal transition-colors";
+        const pillCls = (active: boolean) => cn(pillBase, active ? "bg-primary/15 text-primary border-primary/40" : "bg-muted/50 text-muted-foreground border-border/40 hover:bg-muted");
+        // 0.6.682：「另有同名变体」移到版本/下载量行（下载量之后），不再撑起徽章行
+        const showBadgeRow = (!!onPick && roleGroups.length > 0)
+          || (!!app.update_ignored && !hit);
         return (
           <div
             key={app.key || app.appname}
@@ -163,15 +190,13 @@ const AppRowList: React.FC<AppRowListProps> = ({
             // content-visibility:auto：视口外的行跳过排版/绘制，滚动与
             // 重渲染都更省（行高近似稳定，containIntrinsicSize 给估算值
             // 防滚动条跳动）
-            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 96px' }}
+            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 176px' }}
             className={cn(
-              // 0.6.301：touch-manipulation = iOS 在卡面不消费双击缩放手势
-              "relative flex items-center gap-3.5 p-4 cursor-pointer transition-colors hover:bg-muted/30 active:bg-muted/50 touch-manipulation",
-              // 0.6.368：右侧动作列内容高 104（收藏 24 + gap 12 + 主操作 28 +
-              // gap 12 + 更多 28），短行（无简介/无徽章，实测 129px）内容区只有
-              // 97 → 三钮被挤压、上下各溢出 3~4px，星标与相邻行不在同一水平线。
-              // 补最小行高 = 104 + p-4×2 = 136，保证动作列完整落进内容区。
-              "min-h-[136px]",
+              // 0.6.674：移动端标准模式空间重排——行拆成「顶部 图标/信息/操作」+
+              // 「底部满宽徽章」；简介与徽章不再争 180px 中列宽，徽章 45/48 行回到单行。
+              "relative px-4 py-3 cursor-pointer transition-colors hover:bg-muted/30 active:bg-muted/50 touch-manipulation",
+              // 动作列内容高 ~104 + 上下 py-3（24）→ 最小行高 128，短行按钮不挤出。
+              "min-h-[128px]",
               i > 0 && "border-t border-border/40",
               // 321R7 B：「查看」定位高亮（~2.5s，父组件清除 highlightKey 后自动消失）
               highlightIdx === i && "bg-primary/10 ring-1 ring-inset ring-primary/40"
@@ -190,137 +215,104 @@ const AppRowList: React.FC<AppRowListProps> = ({
               </span>
             )}
 
-            {/* 图标（P1-4：下架行去饱和） */}
-            <AppIcon app={app} className={cn("w-14 h-14 shrink-0", hit && "grayscale opacity-55")} />
-
-            {/* 中部信息 */}
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span data-testid="app-name" className="font-semibold text-[16px] leading-tight truncate" title={app.display_name}>
-                  {app.display_name}
-                </span>
-                {/* 0.6.219：Docker 应用标记由通用盒子改为 Docker 官方鲸鱼
-                    （配色跟随主题色，方案 B）；16px 比原 14px 更易辨认 */}
-                {app.app_type === 'docker' && (
-                  <DockerIcon className="h-4 w-4 text-primary" />
-                )}
-                {/* 0.6.290（用户定稿）：应用名旁「有更新」徽章撤下——名字被挤截断，
-                    且更新信息已有两处（下方版本行 v旧→v新 + 右侧「更新」胶囊），三重标注冗余 */}
-                {/* P1-4：下架角标已移至行右上角（见行首），名称行保持干净不截断 */}
-                {app.update_ignored && !hit && (
-                  <Badge variant="secondary" className="bg-muted text-muted-foreground border-0 font-medium px-1.5 h-5 text-[11px] shrink-0 rounded-full gap-0.5">
-                    <BellOff className="h-2.5 w-2.5" />已忽略
-                  </Badge>
-                )}
-              </div>
-
-              {/* 所有应用：appname 统一显示在应用名下面 */}
-              {app.appname && (
-                <span className="text-[13px] text-muted-foreground/80 truncate" title={app.appname}>
-                  {app.appname}
-                </span>
-              )}
-
-              {/* 简介行恒占位（两行高）：无简介的已装应用行高与有简介的应用一致，
-                  「已安装/未安装」状态到图标的距离统一，不再贴图标 */}
-              <div className="min-h-9">
-                {/* P1-4：下架行用「原因短句 · notice」替换简介（一行，完整说明在详情页） */}
-                {hit ? (
-                  <p data-testid="delist-reason" className="mt-0.5 text-[13px] leading-relaxed truncate">
-                    <span className="font-semibold text-destructive">{delistReasonShort(app.blacklist_reason)}</span>
-                    <span className="text-muted-foreground"> · {delistNotice(app)}</span>
-                  </p>
-                ) : app.description && (
-                  // 0.6.319e（用户定稿）：16px 太大影响整体风格，回 14px 常规，
-                  // 颜色 foreground/70=比原 muted 灰提一点点亮色、不到应用名那么深
-                  <p className="text-sm text-foreground/70 leading-relaxed line-clamp-2 mt-0.5">
-                    {descriptionPlainText(app.description)}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex items-center flex-wrap gap-x-1.5 text-xs text-muted-foreground mt-1">
-                <span>{isInstalled ? `v${installedVersionLabel(app) || '-'}` : (app.latest_version ? `v${app.latest_version}` : '-')}</span>
-                {canUpdate && (
-                  <span className="text-primary">→ v{availableVersionLabel(app)}</span>
-                )}
-                {downloadLabel && (
-                  <>
-                    <span className="text-muted-foreground/30">·</span>
-                    <span className="inline-flex items-center gap-0.5">
-                      <Download className="h-3 w-3" />{downloadLabel}
-                    </span>
-                  </>
-                )}
-                {/* D3（0.6.579）：同名透明化——「另有同名变体」只提示不合并。
-                    放版本行（flex-wrap）而不挂名称旁：窄屏上名称会被角标挤成
-                    「全…」（P1-4 下架角标已因此移到行右上角）。同源徽章行还会
-                    与动作列抢宽，故取版本行；点击整行即开详情，无需额外按钮。
-                    旧后端缺字段 ⇒ 不渲染。 */}
-                {hasCaseVariant(app) && (
-                  <span
-                    data-testid="ci-badge"
-                    title={`另有 ${caseVariantCount(app)} 张同名变体卡（appname 大小写不同）· 打开详情查看`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/40 bg-muted/50 px-1.5 py-[1px] text-[11px] leading-[16px] text-muted-foreground"
-                  >
-                    <Copy className="h-2.5 w-2.5 shrink-0" />
-                    {CI_BADGE}
-                  </span>
-                )}
-              </div>
-
-              {/* 应用源 → 开发者 → 发布者（版本号之下）：与卡片同一款蓝框徽章 + 小地球源图标，
-                  可点击过滤；长名称在框内换行不截断；
-                  官方→飞牛应用中心源、内置→fnos-store/conversun */}
-              {(() => {
-                // 0.6.606：源/开发者/发布者同名（忽略大小写与首尾空格）合并为一枚徽章
-                const groups = appRoleBadges(app);
-                const onPick = onSourceFilter || onAuthorFilter || onDistributorFilter;
-                // 0.6.319b：与顶部分类胶囊同款语言——默认中性，筛选选中才变蓝
-                // （不挂 backdrop-blur：行内徽章随列表滚动，模糊=每帧 GPU 成本）
-                // 0.6.319d（用户定稿）：12px+regular+灰色，视觉退居简介之后
-                const pillBase = "inline-flex items-start gap-1 rounded-full border px-2 py-[3px] max-w-full text-xs leading-[17px] font-normal transition-colors";
-                const pillCls = (active: boolean) => cn(pillBase, active ? "bg-primary/15 text-primary border-primary/40" : "bg-muted/50 text-muted-foreground border-border/40 hover:bg-muted");
-                return (
-                  // min-h-6：无徽章的应用也预留一行徽章高度，行高与有徽章的一致
-                  <div className="relative min-h-6 min-w-0">
-                    {/* 安装状态标签：放在应用图标下面、居中于图标中心，
-                        垂直位置 = 右侧徽章行的中线（绝对定位，不占徽章流） */}
-                    <span
-                      className={cn(
-                        "absolute top-1/2 -translate-y-1/2 w-14 text-center text-xs font-medium whitespace-nowrap",
-                        // 0.6.348：nostart（系统组件，无独立启停）用中性灰，别用绿色冒充在运行
-                        (!isInstalled || app.status === 'nostart') ? "text-muted-foreground/50"
-                          : isStoppedState(app) ? "text-amber-600 dark:text-amber-500"
-                          : "text-emerald-600 dark:text-emerald-500"
+            {/* 0.6.674：移动端标准模式空间重排 —— 顶部「图标+名称/简介/版本」占满
+                操作列左侧 250px（原 180px），徽章移到行尾满宽 324px；
+                简介每行多 ~4 字、2-3 枚徽章 45/48 行回到单行，行高随之收紧。 */}
+            <div className="flex items-start gap-3.5">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-start gap-3.5 min-w-0">
+                  {/* 图标（P1-4：下架行去饱和） */}
+                  <AppIcon app={app} className={cn("w-14 h-14 shrink-0", hit && "grayscale opacity-55")} />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span data-testid="app-name" className="font-semibold text-[16px] leading-tight truncate" title={app.display_name}>
+                        {app.display_name}
+                      </span>
+                      {/* 0.6.219：Docker 应用标记由通用盒子改为 Docker 官方鲸鱼
+                          （配色跟随主题色，方案 B）；16px 比原 14px 更易辨认 */}
+                      {app.app_type === 'docker' && (
+                        <DockerIcon className="h-4 w-4 text-primary" />
                       )}
-                      style={{ left: -70 }}
-                      title={stateLabel}
-                    >
-                      {stateLabel}
-                    </span>
-                    <div className="flex items-start flex-wrap gap-1 min-w-0 mt-0.5">
-                    {onPick && groups.map(g => {
-                      const active = !!activeTerms && activeTerms.includes(g.name);
-                      return (
-                        <button
-                          key={g.name}
-                          onClick={(e) => { e.stopPropagation(); onPick(g.name); }}
-                          className={pillCls(active)}
-                          title={active ? `正在筛选「${g.name}」· 点击清除` : `只看「${g.name}」（${appRoleLabel(g.roles)}）的应用`}
-                        >
-                          {g.roles.includes('source') && <Globe className="h-3 w-3 mt-px shrink-0" />}
-                          {g.roles.includes('author') && <User className="h-3 w-3 mt-px shrink-0" />}
-                          {g.roles.includes('distributor') && <Package className="h-3 w-3 mt-px shrink-0" />}
-                          <span className="min-w-0 break-words">{g.name}</span>
-                          {active && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
-                        </button>
-                      );
-                    })}
+                      {/* 0.6.290（用户定稿）：应用名旁「有更新」徽章撤下——名字被挤截断，
+                          且更新信息已有两处（下方版本行 v旧→v新 + 右侧「更新」胶囊），三重标注冗余 */}
+                      {/* P1-4：下架角标已移至行右上角；0.6.674「已忽略」也移到行尾徽章行 */}
+                    </div>
+                    {/* 所有应用：appname 统一显示在应用名下面 */}
+                    {app.appname && (
+                      <span className="block text-[13px] leading-[17px] text-muted-foreground/80 truncate" title={app.appname}>
+                        {app.appname}
+                      </span>
+                    )}
+                    {/* 0.6.675（用户令）：安装状态放 appname 下方，收藏图标紧跟状态；
+                        利用左列空白，右侧动作列不再占顶部星标槽。
+                        0.6.676（用户令）：状态↔收藏 gap 4→6（视觉 9→13px）、
+                        版本↔下载外层 gap 6→10 / 分隔点内 6→8 / 图标文字 2→4px。 */}
+                    <div data-testid="row-status-line" className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs leading-4">
+                      <span
+                        data-testid="row-status"
+                        className={cn(
+                          "shrink-0 font-medium whitespace-nowrap",
+                          (!isInstalled || app.status === 'nostart') ? "text-muted-foreground/50"
+                            : isStoppedState(app) ? "text-amber-600 dark:text-amber-500"
+                            : "text-emerald-600 dark:text-emerald-500"
+                        )}
+                        title={stateLabel}
+                      >
+                        {stateLabel}
+                      </span>
+                      {favoriteButton}
                     </div>
                   </div>
-                );
-              })()}
+                </div>
+
+                {/* 简介/下架原因：宽度随左列 250px（原 180px），仍 line-clamp-2；
+                    行高 20 对齐桌面标准卡。无简介显示轻量占位，不再整块空白。 */}
+                <div className="mt-1.5 min-w-0">
+                  {hit ? (
+                    <p data-testid="delist-reason" className="text-[13px] leading-relaxed truncate">
+                      <span className="font-semibold text-destructive">{delistReasonShort(app.blacklist_reason)}</span>
+                      <span className="text-muted-foreground"> · {delistNotice(app)}</span>
+                    </p>
+                  ) : descPlain ? (
+                    <p className="text-sm text-foreground/70 leading-[20px] line-clamp-2" title={descPlain}>
+                      {descPlain}
+                    </p>
+                  ) : (
+                    <div data-testid="row-desc-empty" className="flex min-h-[20px] items-center text-sm text-muted-foreground/45">
+                      暂无简介，点击查看详情
+                    </div>
+                  )}
+                </div>
+
+                <div data-testid="row-meta" className="mt-1 flex items-center flex-wrap gap-x-2.5 gap-y-0.5 text-xs leading-4 text-muted-foreground">
+                  <span className="inline-flex items-center gap-x-1.5">
+                    <span>{isInstalled ? `v${installedVersionLabel(app) || '-'}` : (app.latest_version ? `v${app.latest_version}` : '-')}</span>
+                    {canUpdate && (
+                      <span className="text-primary">→ v{availableVersionLabel(app)}</span>
+                    )}
+                  </span>
+                  {downloadLabel && (
+                    // 分隔点与下载量成组换行，窄屏（320/360）不放行尾孤立「·」
+                    <span data-testid="row-download" className="inline-flex items-center gap-x-2 whitespace-nowrap">
+                      <span className="text-muted-foreground/30">·</span>
+                      <span data-testid="row-download-value" className="inline-flex items-center gap-1">
+                        <Download className="h-3 w-3" />{downloadLabel}
+                      </span>
+                    </span>
+                  )}
+                  {/* 0.6.682（用户令）：「另有同名变体」放在下载量后面（版本/下载量行内）；
+                      仍不在名称节点内，窄屏由本行 flex-wrap 自然换行，不挤占名称。 */}
+                  {hasCaseVariant(app) && (
+                    <span
+                      data-testid="ci-badge"
+                      title={`另有 ${caseVariantCount(app)} 张同名变体卡（appname 大小写不同）· 打开详情查看`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/40 bg-muted/50 px-1.5 py-[1px] text-[11px] leading-[16px] text-muted-foreground"
+                    >
+                      <Copy className="h-2.5 w-2.5 shrink-0" />
+                      {CI_BADGE}
+                    </span>
+                  )}
+                </div>
 
               {/* 进行中的操作：实时百分比 + 阶段文字快闪在进度条上（0.6.263 用户定稿：
                   阶段提示只在进度条上以快闪方式出现，不做常驻行；顶部通知栏只在
@@ -365,27 +357,12 @@ const AppRowList: React.FC<AppRowListProps> = ({
             {/* 右侧操作（0.6.287 用户定稿：「更新」药丸恢复——有更新就要第一时间
                 看到「更新」两个字，不能撤；启停/卸载仍不进卡面）。
                 安装/打开=主色药丸，更新=描边主色药丸。
-                0.6.367（用户令）：收藏星标不再 absolute 贴顶/贴右——交给
-                AppRowActions 与「主操作 / ⋯」排成同一竖列、三处间距一致，
-                无主操作（工具类）的行星标不再比有「打开」的行右移 18px。 */}
-            <div className={cn("shrink-0 self-stretch flex items-center", hit && "pt-8")} onClick={e => e.stopPropagation()}>
+                0.6.675（用户令）：收藏星标移到左侧 appname 下方状态行；本列只留
+                主操作 + ⋯ 两槽，无主操作时 ⋯ 仍顶到主操作位。 */}
+            <div data-testid="row-actions" className={cn("shrink-0 self-stretch flex items-center", hit && "pt-8")} onClick={e => e.stopPropagation()}>
               {/* 0.6.365（用户令）：移动端行右侧动作列 = 主操作 + ⋯（次要动作/下载），
                   无主操作时 ⋯ 顶到「打开」按钮的位置（与桌面卡面同一规则） */}
               <AppRowActions
-                favorite={onToggleFavorite ? (
-                  <button
-                    onClick={() => onToggleFavorite(app)}
-                    className={cn(
-                      "p-1.5 shrink-0 hit-40 rounded-full transition-colors focus:outline-none focus-visible:outline-none", /* 0.6.146 星标去焦点环（触屏点按留常驻圆环）；0.6.375 视觉 24→28 与另两槽统一、热区 40 */
-                      favoriteSet?.has(app.key || app.appname) ? "text-amber-500" : "text-muted-foreground/50 hover:text-amber-500" /* 0.6.128 去圆圈底（hover 在触屏卡住会留常驻圆圈） */
-                    )}
-                    title={favoriteSet?.has(app.key || app.appname) ? '取消收藏' : '收藏'}
-                    aria-label={favoriteSet?.has(app.key || app.appname) ? `取消收藏 ${app.display_name}` : `收藏 ${app.display_name}`}
-                    aria-pressed={favoriteSet?.has(app.key || app.appname)}
-                  >
-                    <Star className={cn("h-4 w-4", favoriteSet?.has(app.key || app.appname) && "fill-amber-400 text-amber-500")} />
-                  </button>
-                ) : undefined}
                 app={app}
                 operation={operation}
                 isInstalled={isInstalled}
@@ -405,8 +382,39 @@ const AppRowList: React.FC<AppRowListProps> = ({
                 onIgnoreUpdate={onIgnoreUpdate}
                 onUnignoreUpdate={onUnignoreUpdate}
                 onInstallDone={onInstallDone}
+                onShare={onShare}
               />
             </div>
+            </div>
+
+            {/* 0.6.674：徽章满宽行（行内 324px，原中列 180px）——源/开发者/发布者
+                + 已忽略都收在这里，45/48 行单行放下；0.6.682 同名变体移到下载量后。 */}
+            {showBadgeRow && (
+              <div data-testid="row-badges" className="mt-1.5 flex items-start flex-wrap gap-1 min-w-0">
+                {onPick && roleGroups.map(g => {
+                  const active = !!activeTerms && activeTerms.includes(g.name);
+                  return (
+                    <button
+                      key={g.name}
+                      onClick={(e) => { e.stopPropagation(); onPick(g.name); }}
+                      className={pillCls(active)}
+                      title={active ? `正在筛选「${g.name}」· 点击清除` : `只看「${g.name}」（${appRoleLabel(g.roles)}）的应用`}
+                    >
+                      {g.roles.includes('source') && <Globe className="h-3 w-3 mt-px shrink-0" />}
+                      {g.roles.includes('author') && <User className="h-3 w-3 mt-px shrink-0" />}
+                      {g.roles.includes('distributor') && <Package className="h-3 w-3 mt-px shrink-0" />}
+                      <span className="min-w-0 break-words">{g.name}</span>
+                      {active && <Check className="h-2.5 w-2.5 mt-px shrink-0" />}
+                    </button>
+                  );
+                })}
+                {app.update_ignored && !hit && (
+                  <Badge variant="secondary" className="bg-muted text-muted-foreground border-0 font-medium px-1.5 h-5 text-[11px] shrink-0 rounded-full gap-0.5">
+                    <BellOff className="h-2.5 w-2.5" />已忽略
+                  </Badge>
+                )}
+              </div>
+            )}
           </div>
         );
       })}

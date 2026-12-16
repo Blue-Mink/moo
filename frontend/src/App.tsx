@@ -37,6 +37,7 @@ import { alphaInitial } from './lib/pinyin';
 import { isLinkLike, sourceKey } from './lib/sourceKey';
 import { installPresenceTracking } from './lib/pagePresence';
 import type { AppInfo, AppOperation, SSECallback, RecommendedApp, AppWizard, WizardParam, PanelDetailResponse, PanelInstallParams, OperationErrorDetail } from './api/client';
+import { wizardNeedsDialog } from './lib/wizardScope';
 import { toast } from "sonner"
 import { Toaster } from "@/components/ui/sonner"
 // 重型对话框懒加载（见上方说明）：按需分包，首屏只加载列表/导航核心。
@@ -45,6 +46,8 @@ const SourceWizardDialog = React.lazy(() => import('./components/SourceWizardDia
 const ReportFailureDialog = React.lazy(() => import('./components/ReportFailureDialog').then(m => ({ default: m.ReportFailureDialog })));
 // 0.6.284 网页版详情卡片（收藏区桌面端使用；markdown 依赖随懒包，不进主包）
 const WebAppDetailCard = React.lazy(() => import('./components/WebAppDetailCard'));
+// 0.6.671（用户令）：应用列表「⋯ 更多」的分享入口 → 与详情页同款海报弹窗（懒包）
+const SharePosterDialog = React.lazy(() => import('./components/SharePosterDialog'));
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { stableApps } from "@/lib/stableApps"
@@ -480,11 +483,16 @@ const App: React.FC = () => {
   // 收集值暂存 ref，最终在 runInstall 调用点与 FPK 向导参数合并（?wizard= 契约）。
   const [sourceWizardApp, setSourceWizardApp] = useState<AppInfo | null>(null);
   const pendingSourceParamsRef = useRef<WizardParam[]>([]);
+  // 0.6.681：安装确认里的「允许普通用户授权文件访问」决策；冲突对话框重入时不丢失。
+  const pendingUserAuthPathsRef = useRef<boolean | undefined>(undefined);
   // 官方应用中心（fnos-official）安装：详情+依赖弹窗
   const [panelApp, setPanelApp] = useState<AppInfo | null>(null);
   const [panelDetail, setPanelDetail] = useState<PanelDetailResponse | null>(null);
   const [panelLoading, setPanelLoading] = useState(false);
   const [detailApp, setDetailApp] = useState<AppInfo | null>(null);
+  // 0.6.671（用户令）：列表卡/行「⋯ 更多」点「分享」→ 打开海报弹窗（不复用详情页状态）
+  const [shareApp, setShareApp] = useState<AppInfo | null>(null);
+  const handleShare = useCallback((app: AppInfo) => setShareApp(app), []);
   // 0.6.282：设置页深链——设置对话框 + 当前选中 tab 一并写入 URL（#settings[=<tab>]），
   // 「关于」tab 等页面的外链返回后也能回到设置页。tab 本体状态在 SettingsPage 内，
   // 这里只记最近 tab；关闭时重置（下次打开仍默认「系统设置」，行为同旧版）。
@@ -1270,10 +1278,16 @@ const App: React.FC = () => {
     }
   };
 
-  const runInstall = useCallback(async (app: AppInfo, wizard?: WizardParam[], panel?: PanelInstallParams, bypassConflict = false) => {
+  const runInstall = useCallback(async (app: AppInfo, wizard?: WizardParam[], panel?: PanelInstallParams, bypassConflict = false, allowUserAuthorizationPaths?: boolean) => {
     const key = appOpKey(app);
     // Guard: prevent double-trigger overwriting an in-flight operation's cancel handle.
     if (busyOpForApp(appOperationsRef.current, app)) { busyHint(app); return; }
+
+    // 冲突对话框重入（bypassConflict）沿用首次决策；否则记录本次决策（含 undefined）。
+    const allowUserAuthPaths = bypassConflict
+      ? pendingUserAuthPathsRef.current
+      : allowUserAuthorizationPaths;
+    if (!bypassConflict) pendingUserAuthPathsRef.current = allowUserAuthorizationPaths;
 
     // 0.6.312 B2：安装冲突（同名组已有已装卡）→ 四分支对话框显式裁决
     //（bypassConflict = 用户在对话框里已裁决「仍要安装」）。
@@ -1284,7 +1298,7 @@ const App: React.FC = () => {
     }
 
     const handler = createSSEHandler(app, 'install');
-    const handle = installApp(key, handler, wizard, panel);
+    const handle = installApp(key, handler, wizard, panel, allowUserAuthPaths);
     setAppOp(key, {
       step: 'starting',
       progress: 0,
@@ -1405,8 +1419,8 @@ const App: React.FC = () => {
     } catch {
       w = null;
     }
-    if (w && w.has_wizard && (w.content?.length ?? 0) > 0) {
-      // FPK 自带向导：源向导值已暂存 ref，WizardDialog onConfirm 处合并
+    if (wizardNeedsDialog(w, 'install')) {
+      // FPK 自带向导 / 授权范围确认：源向导值已暂存 ref，WizardDialog onConfirm 处合并
       setWizardApp(app);
       setWizardDef(w);
       setWizardLoading(false);
@@ -1512,14 +1526,14 @@ const App: React.FC = () => {
     void continueInstall(app);
   }, [continueInstall, continueOfficialInstall]);
 
-  const handleUpdate = useCallback(async (app: AppInfo, wizard?: WizardParam[], stopDeps?: boolean) => {
+  const handleUpdate = useCallback(async (app: AppInfo, wizard?: WizardParam[], stopDeps?: boolean, allowUserAuthorizationPaths?: boolean) => {
     const key = appOpKey(app);
     if (busyOpForApp(appOperationsRef.current, app)) { busyHint(app); return; }
 
     const handler = createSSEHandler(app, 'update');
     // 0.6.547：stopDeps 交给后端在同一个操作里完成「停依赖→升级→恢复」，
     // 不再由前端逐个 stop（关浏览器/SSE 中断时前端没有机会恢复）。
-    const handle = updateApp(key, handler, wizard, stopDeps);
+    const handle = updateApp(key, handler, wizard, stopDeps, allowUserAuthorizationPaths);
     setAppOp(key, {
       step: 'starting',
       progress: 0,
@@ -2732,6 +2746,7 @@ const App: React.FC = () => {
                               onUninstall={handleUninstall}
                               onIgnoreUpdate={handleIgnoreUpdate}
                               onUnignoreUpdate={handleUnignoreUpdate}
+                              onShare={handleShare}
                             />
                           </Suspense>
                         ))}
@@ -2759,6 +2774,7 @@ const App: React.FC = () => {
                             onIgnoreUpdate={handleIgnoreUpdate}
                             onUnignoreUpdate={handleUnignoreUpdate}
                             onInstallDone={() => { void loadApps(); void refreshFpkCount(); }}
+                            onShare={handleShare}
                           />
                           </div>
                         ))}
@@ -3067,6 +3083,8 @@ const App: React.FC = () => {
                    onUnignoreUpdate={handleUnignoreUpdate}
                    /* 0.6.362：卡面装完本地缓存 FPK → 刷新目录与缓存计数 */
                    onInstallDone={() => { void loadApps(); void refreshFpkCount(); }}
+                   /* 0.6.671（用户令）：卡面「⋯ 更多」→ 分享 */
+                   onShare={handleShare}
                 />
               ) : (
                 <AppRowList
@@ -3094,6 +3112,8 @@ const App: React.FC = () => {
                   onIgnoreUpdate={handleIgnoreUpdate}
                   onUnignoreUpdate={handleUnignoreUpdate}
                   onInstallDone={() => { void loadApps(); void refreshFpkCount(); }}
+                  /* 0.6.671（用户令）：行内「⋯ 更多」→ 分享 */
+                  onShare={handleShare}
                 />
               )}
             </>
@@ -3274,7 +3294,7 @@ const App: React.FC = () => {
             setWizardLoading(false);
             setPanelWizardParams(null);
           }}
-          onConfirm={(params) => {
+          onConfirm={(params, opts) => {
             const app = wizardApp;
             const panelParams = panelWizardParams;
             // 0.6.269：源向导参数（pending）+ FPK 向导参数 合并下发
@@ -3285,7 +3305,7 @@ const App: React.FC = () => {
             setWizardLoading(false);
             setPanelWizardParams(null);
             const merged = [...pending, ...params];
-            void runInstall(app, merged.length ? merged : undefined, panelParams ?? undefined);
+            void runInstall(app, merged.length ? merged : undefined, panelParams ?? undefined, false, opts?.allowUserAuthorizationPaths);
           }}
         />
         </Suspense>
@@ -3307,12 +3327,12 @@ const App: React.FC = () => {
               setUpdateWizardDef(null);
               setUpdateWizardMissing([]);
             }}
-            onConfirm={(params) => {
+            onConfirm={(params, opts) => {
               const app = updateWizardApp;
               setUpdateWizardApp(null);
               setUpdateWizardDef(null);
               setUpdateWizardMissing([]);
-              void handleUpdate(app, params.length ? params : undefined);
+              void handleUpdate(app, params.length ? params : undefined, undefined, opts?.allowUserAuthorizationPaths);
             }}
           />
         </Suspense>
@@ -3391,7 +3411,7 @@ const App: React.FC = () => {
             setWizardDef(null);
             fetchWizard(app.appname)
               .then((w) => {
-                if (w.has_wizard && (w.content?.length ?? 0) > 0) {
+                if (wizardNeedsDialog(w, 'install')) {
                   setWizardDef(w);
                   setWizardLoading(false);
                   return;
@@ -3499,6 +3519,17 @@ const App: React.FC = () => {
           }}
         />
       </Suspense>
+
+      {/* 0.6.671（用户令）：列表「⋯ 更多 → 分享」海报弹窗（独立于详情页挂载） */}
+      {shareApp && (
+        <Suspense fallback={null}>
+          <SharePosterDialog
+            app={shareApp}
+            open
+            onOpenChange={(open) => { if (!open) setShareApp(null); }}
+          />
+        </Suspense>
+      )}
 
       {/* 安装/更新成功大弹窗已移除（0.6.119）：顶部通知栏统一提示「XX 安装成功」 */}
 

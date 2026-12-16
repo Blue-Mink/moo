@@ -14,7 +14,7 @@ SCOPES = {
     "trim.file.path", "trim.system.getPlatformConfig", "trim.app.center",
 }
 ENTRY_TYPES = {"iframe", "url"}
-WIZARD_TYPES = {"text", "password", "radio", "checkbox", "select", "switch", "tips"}
+WIZARD_TYPES = {"text", "password", "radio", "checkbox", "select", "switch", "tips", "file"}
 REQUIRED_MANIFEST = ["appname", "version", "display_name", "desc", "source", "platform"]
 RECOMMENDED_MANIFEST = ["maintainer", "maintainer_url", "os_min_version"]
 CMD_SCRIPTS = ["install_init", "install_callback", "main", "upgrade_init",

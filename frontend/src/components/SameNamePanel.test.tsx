@@ -6,8 +6,8 @@
  *  1. 有变体 → 标准卡 / 移动行都渲染 `ci-badge`（文案「另有同名变体」）；
  *  2. 无变体 → 一律不渲染（旧后端 or 无变体的应用零变化）；
  *  3. 详情候选表默认折叠，点标题展开、再点收起；行点 → onOpenKey(key)；
- *  4. 窄屏不遮挡名称：角标挂在**版本行**（flex-wrap），不落在名称节点内，
- *     且带 `shrink-0`（名称仍是 truncate 单行，不被角标挤成「全…」）；
+ *  4. 窄屏不遮挡名称：角标挂在**版本/下载量行**（flex-wrap），不落在名称节点内，
+ *     且带 `shrink-0`（名称仍是 truncate 单行）；0.6.682 起位于下载量之后；
  *  5. D2「原项目源」提示：代表卡=已装+搬运且同组存在 upstream_repo 为空的
  *     真实卡才出；同组只有别的搬运卡 ⇒ 不出（防止把搬运卡当原项目源）。
  */
@@ -95,6 +95,26 @@ describe('D3 角标 · 标准卡 / 移动行', () => {
     };
     check(card(variant()));
     check(row(variant()));
+  });
+
+  it('0.6.682：角标位于下载量之后（标准卡与移动行一致）', () => {
+    const checkCard = (el: HTMLElement) => {
+      const html = el.innerHTML;
+      expect(html).toContain('3.9k');
+      expect(html.indexOf('3.9k')).toBeLessThan(html.indexOf('data-testid="ci-badge"'));
+      // 仍在版本/下载量行，而非名称行
+      const badge = el.querySelector('[data-testid="ci-badge"]')!;
+      const name = el.querySelector('[data-testid="app-name"]')!;
+      expect(name.contains(badge)).toBe(false);
+    };
+    checkCard(card(variant({ download_count: 3900 })));
+    const rowEl = row(variant({ download_count: 3900 }));
+    const meta = rowEl.querySelector('[data-testid="row-meta"]')!;
+    const dl = rowEl.querySelector('[data-testid="row-download"]')!;
+    const badge = rowEl.querySelector('[data-testid="ci-badge"]')!;
+    expect(meta.contains(badge)).toBe(true);
+    expect(dl.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rowEl.querySelector('[data-testid="row-badges"]')).toBeNull();
   });
 
   it('无变体 / 旧后端缺字段：一律不渲染角标', () => {

@@ -71,9 +71,11 @@ interface AppCardProps {
   onUnignoreUpdate?: (app: AppInfo) => void;
   /** ⋯ 里「安装本地包」完成后刷新目录与缓存计数 */
   onInstallDone?: () => void;
+  /** 0.6.671（用户令）：收藏卡「⋯ 更多」也提供分享（与详情页同一入口） */
+  onShare?: (app: AppInfo) => void;
 }
 
-const AppCard: React.FC<AppCardProps> = ({ app, operation, onInstall, onUpdate, onDetail, onCancelOp, upgradeAllowed = true, onSourceFilter, onAuthorFilter, onDistributorFilter, onOpenApp, activeTerms, isFavorite, onToggleFavorite, clickMode = 'double', onControl, controlling, onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone }) => {
+const AppCard: React.FC<AppCardProps> = ({ app, operation, onInstall, onUpdate, onDetail, onCancelOp, upgradeAllowed = true, onSourceFilter, onAuthorFilter, onDistributorFilter, onOpenApp, activeTerms, isFavorite, onToggleFavorite, clickMode = 'double', onControl, controlling, onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone, onShare }) => {
   const isInstalled = app.installed;
   // P1-4：命中下架清单 → 灰卡 + 角标 + 原因浮层；不再渲染安装/更新（后端仍兜底拦截）
   const hit = isDelisted(app);
@@ -100,7 +102,7 @@ const AppCard: React.FC<AppCardProps> = ({ app, operation, onInstall, onUpdate, 
   const { items: moreItems, dangerItems: moreDangerItems, fpkBusy } = useAppMoreMenu({
     app, operation, isInstalled, canUpdate, controlBusy, controlling,
     onUpdate, onControl, onUninstall, onIgnoreUpdate, onUnignoreUpdate,
-    onInstalled: onInstallDone, onNeedDetail: onDetail, delisted: hit,
+    onInstalled: onInstallDone, onNeedDetail: onDetail, onShare, delisted: hit,
   });
 
   const getStepText = (step: string): string => {

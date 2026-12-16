@@ -1,11 +1,15 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"moo/internal/attribution"
+)
 
 func withDistributor(t *testing.T, d string) {
 	t.Helper()
 	old := manifestDistributorFor
-	manifestDistributorFor = func(string) string { return d }
+	manifestDistributorFor = func(string, string, *attribution.InstalledMeta) string { return d }
 	t.Cleanup(func() { manifestDistributorFor = old })
 }
 

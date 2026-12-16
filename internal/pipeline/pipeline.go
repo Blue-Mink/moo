@@ -152,8 +152,22 @@ func (p *Pipeline) Install(ctx context.Context, sourceName, appName string, prog
 	return p.InstallWithParams(ctx, sourceName, appName, nil, progress)
 }
 
+// InstallOptions 安装/升级选项（0.6.681）：可选的用户授权范围决策。
+// UserAccess 为 nil 表示调用方未给出 trim.file.userAccess 决策（不代授权）。
+type InstallOptions struct {
+	Params     []platform.WizardParam
+	UserAccess *bool
+}
+
 // InstallWithParams 安装/升级；params 非空时用作向导参数（跳过自动填充）。
 func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName string, params []platform.WizardParam, progress ProgressFn) error {
+	return p.InstallWithOptions(ctx, sourceName, appName, InstallOptions{Params: params}, progress)
+}
+
+// InstallWithOptions 安装/升级（可携带用户授权范围决策）。
+func (p *Pipeline) InstallWithOptions(ctx context.Context, sourceName, appName string, opts InstallOptions, progress ProgressFn) error {
+	params := opts.Params
+	userAccess := opts.UserAccess
 	if progress == nil {
 		progress = func(string, float64) {}
 	}
@@ -249,7 +263,10 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 		if err != nil {
 			return err
 		}
-		if len(missing) > 0 {
+		// 社区源升级：新增 trim.file.userAccess 授权且调用方未给决策时，
+		// 与必填缺项同一款 WizardRequiredError（前端弹升级确认收集决策）。
+		// 新装不强制此错误（前端会先取向导）。
+		if len(missing) > 0 || scopeWizardRequired(staged, wz, userAccess) {
 			return missingWizardErr(staged, wz, missing)
 		}
 	}
@@ -257,7 +274,7 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 	// 4) 安装/升级
 	if staged.Installed {
 		progress(fmt.Sprintf("升级 %s → %s…", app.Name, staged.Version), 30)
-		err = platform.UpgradeFpk(ctx, staged, params, func(f float64) {
+		err = platform.UpgradeFpkWithScope(ctx, staged, params, userAccess, func(f float64) {
 			progress("升级中…", 30+platform.NormalizeProgress(f)*65)
 		})
 	} else {
@@ -280,7 +297,7 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 			startAfter = p.StartAfterInstallFn()
 		}
 		progress(fmt.Sprintf("安装 %s %s…", app.DisplayName, app.Version), 30)
-		err = platform.InstallFpk(ctx, staged, vol, startAfter, params, func(f float64) {
+		err = platform.InstallFpkWithScope(ctx, staged, vol, startAfter, params, userAccess, func(f float64) {
 			progress("安装中…", 30+platform.NormalizeProgress(f)*65)
 		})
 	}
@@ -328,6 +345,13 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 	return nil
 }
 
+// scopeWizardRequired 判断是否因「新增 trim.file.userAccess 授权范围且调用方
+// 未给出决策」而需要升级确认（仅升级强制；新装由前端先取向导）。
+func scopeWizardRequired(staged *platform.StagedPackage, wz *platform.AppWizard, userAccess *bool) bool {
+	return staged != nil && staged.Installed && userAccess == nil && wz != nil &&
+		platform.NeedsUserAccessScope(wz.APIScope, wz.OldAPIScope)
+}
+
 // missingWizardErr 把「向导必填项缺值」转成前端能处理的错误。
 //
 // 升级（0.6.542）：返回 *platform.WizardRequiredError，把缺项 + 完整向导定义
@@ -341,14 +365,19 @@ func (p *Pipeline) InstallWithParams(ctx context.Context, sourceName, appName st
 func missingWizardErr(staged *platform.StagedPackage, wz *platform.AppWizard, missing []string) error {
 	if staged.Installed {
 		var content json.RawMessage
+		var apiScope, oldAPIScope []string
 		if wz != nil {
 			content = wz.Content
+			apiScope = wz.APIScope
+			oldAPIScope = wz.OldAPIScope
 		}
 		return &platform.WizardRequiredError{
-			App:     staged.AppName,
-			Version: staged.Version,
-			Missing: missing,
-			Content: content,
+			App:         staged.AppName,
+			Version:     staged.Version,
+			Missing:     missing,
+			Content:     content,
+			APIScope:    apiScope,
+			OldAPIScope: oldAPIScope,
 		}
 	}
 	return fmt.Errorf("以下字段必填且无默认值: %s（请先在飞牛官方应用中心安装该应用并配置）", strings.Join(missing, "、"))

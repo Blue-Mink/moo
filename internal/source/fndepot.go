@@ -705,14 +705,29 @@ func ArchFromAssetName(name string) string {
 // download_url 的包，返回版本号、命中的架构键与该包（download_url/sha256/size 等）。
 // 0.6.303：返回命中架构键（详情页展示 + 安装自动识别的依据）。
 func bestRelease(rel map[string]any, arch string) (string, string, map[string]any) {
+	for _, v := range sortedReleaseVersions(rel) {
+		rv, _ := rel[v].(map[string]any)
+		pkgs, _ := rv["packages"].(map[string]any)
+		for _, k := range []string{arch, "all"} {
+			if p, ok := pkgs[k].(map[string]any); ok && strings.TrimSpace(str(p, "download_url")) != "" {
+				return v, k, p
+			}
+		}
+	}
+	return "", "", nil
+}
+
+// sortedReleaseVersions 按「最新在前」返回 releases 的版本键（确定性）。
+//
+// 0.6.330：必须是**确定性**排序。map 迭代顺序随机，若用 sort.Slice + 只有
+// 「版本更高」一个判据，判等（1.0 vs 1.0.0）或不可比（latest-… vs 1.0）时
+// 相对顺序不定 → 同一个源两次请求可能挑到不同「最新版」。
+// 这里改成稳定排序 + 判等时按字面序兜底，保证同一份数据永远选同一个包。
+func sortedReleaseVersions(rel map[string]any) []string {
 	versions := make([]string, 0, len(rel))
 	for v := range rel {
 		versions = append(versions, v)
 	}
-	// 0.6.330：必须是**确定性**排序。map 迭代顺序随机，若用 sort.Slice + 只有
-	// 「版本更高」一个判据，判等（1.0 vs 1.0.0）或不可比（latest-… vs 1.0）时
-	// 相对顺序不定 → 同一个源两次请求可能挑到不同「最新版」。
-	// 这里改成稳定排序 + 判等时按字面序兜底，保证同一份数据永远选同一个包。
 	sort.SliceStable(versions, func(i, j int) bool {
 		oi, oj := ParseVersion(versions[i]).OK, ParseVersion(versions[j]).OK
 		switch {
@@ -726,16 +741,46 @@ func bestRelease(rel map[string]any, arch string) (string, string, map[string]an
 		}
 		return versions[i] > versions[j] // 判等：字面序兜底（确定性）
 	})
-	for _, v := range versions {
-		rv, _ := rel[v].(map[string]any)
-		pkgs, _ := rv["packages"].(map[string]any)
-		for _, k := range []string{arch, "all"} {
-			if p, ok := pkgs[k].(map[string]any); ok && strings.TrimSpace(str(p, "download_url")) != "" {
-				return v, k, p
-			}
+	return versions
+}
+
+// latestRelease 返回 releases 中版本最高的版本号与条目（与设备架构无关）。
+//
+// 0.6.670：版本号必须来自源数据本身，而不是「本机架构恰好能装的包」。
+// 此前 x86 设备上的 arm-only 应用（实测 wangbujiangwude/fndepot-source 的
+// oesp-fanctl 1.16、wb2api-panel 1.15.2）因 bestRelease 无匹配包而版本为空，
+// 卡片/详情页看起来像「识别不到版本号」。
+func latestRelease(rel map[string]any) (string, map[string]any) {
+	versions := sortedReleaseVersions(rel)
+	if len(versions) == 0 {
+		return "", nil
+	}
+	rm, _ := rel[versions[0]].(map[string]any)
+	return versions[0], rm
+}
+
+// packageForVersion 取指定版本里当前架构（回退 all）的可下载包。
+//
+// 0.6.670：只在本版本内选包，不跨版本兜底——避免出现「版本显示 1.16（arm-only
+// 最新版）、下载链接却指向旧版 1.15 的 x86 包」这种版本与包不一致的状态。
+func packageForVersion(rel map[string]any, want, arch string) (string, map[string]any) {
+	if want == "" {
+		return "", nil
+	}
+	rm, ok := rel[want].(map[string]any)
+	if !ok {
+		return "", nil
+	}
+	pkgs, ok := rm["packages"].(map[string]any)
+	if !ok {
+		return "", nil
+	}
+	for _, k := range []string{arch, "all"} {
+		if p, ok := pkgs[k].(map[string]any); ok && strings.TrimSpace(str(p, "download_url")) != "" {
+			return k, p
 		}
 	}
-	return "", "", nil
+	return "", nil
 }
 
 // archDisplayKeys 返回一组架构键的展示顺序（x86 → arm → all → 其余字母序），
@@ -916,6 +961,9 @@ func translateEntry(name string, m map[string]any, srcName, repoURL, base string
 	// releases: 版本 → {changelog, updated_at, packages: {arch: {download_url, sha256, size}}}
 	// V2 多版本源（如 RROrg）顶层没有 version/download_url：按版本降序取
 	// 当前架构（x86→all 回退）第一个可安装包，补齐版本/下载链接/校验和/体积。
+	// topVer/topRel（0.6.670）：最高版本及其条目，供版本展示与「约定直链」抑制复用。
+	var topVer string
+	var topRel map[string]any
 	if rel, ok := m["releases"].(map[string]any); ok && len(rel) > 0 {
 		a.ReleaseChangelogs = make(map[string]string, len(rel))
 		for ver, rv := range rel {
@@ -925,23 +973,45 @@ func translateEntry(name string, m map[string]any, srcName, repoURL, base string
 				}
 			}
 		}
-		if a.Version == "" || a.DownloadURL == "" {
-			if ver, hitArch, pkg := bestRelease(rel, currentArch()); ver != "" {
-				if a.Version == "" {
-					a.Version = ver
-				}
-				if a.DownloadURL == "" {
-					a.DownloadURL = str(pkg, "download_url")
-					// 0.6.303：架构信息——选中包架构 + 该版本完整架构清单
-					//（详情页「架构」行展示；arm 设备安装时 currentArch()=arm
-					// 自动选中 arm 包，x86→all 回退不变）
-					a.Arch = hitArch
-					if rm, ok := rel[ver].(map[string]any); ok {
-						if pkgs, ok2 := rm["packages"].(map[string]any); ok2 {
-							a.Archs = pkgsWithDownload(pkgs)
-						}
-					}
-				}
+		// 0.6.670：版本号与设备架构**解耦**——「最新版」= releases 里的最高版本，
+		// 即使本机架构没有可安装包也必须展示。此前版本号只能靠
+		// bestRelease(当前架构) 反推，于是 arm-only 应用在 x86 上版本/下载/架构
+		// 全空（实测 wangbujiangwude/fndepot-source：oesp-fanctl 1.16、
+		// wb2api-panel 1.15.2 卡片无版本；ipsense 有 all 包故正常 2.0.0）。
+		topVer, topRel = latestRelease(rel)
+		// 只在「没有顶层便捷链接」时用最高版本展示；若顶层已给出下载链接，
+		// 版本必须跟可安装包一致（否则会把旧版 x86 链接标成最新 arm-only 版本）。
+		if a.Version == "" && a.DownloadURL == "" && topVer != "" {
+			a.Version = topVer
+			if a.UpdatedAt == "" && topRel != nil {
+				a.UpdatedAt = str(topRel, "updated_at")
+			}
+		}
+		if a.DownloadURL != "" && a.Version == "" {
+			// 顶层链接存在但缺版本：沿用旧口径取本机可安装的最高版本。
+			if ver, _, _ := bestRelease(rel, currentArch()); ver != "" {
+				a.Version = ver
+			} else if topVer != "" {
+				a.Version = topVer
+			}
+		}
+		if a.DownloadURL == "" {
+			useVer, hitArch := "", ""
+			var pkg map[string]any
+			if h, p := packageForVersion(rel, a.Version, currentArch()); p != nil {
+				useVer, hitArch, pkg = a.Version, h, p
+			} else if v2, h2, p2 := bestRelease(rel, currentArch()); p2 != nil {
+				// 0.6.670 风险收口：展示版本本机不可装、但源里有更旧的可安装版
+				// → 按可安装版展示/提供下载。否则更新判定 (LatestVersion > 已装)
+				// 会拿一个本机根本没有包的版本报「有更新」，点了必失败。
+				useVer, hitArch, pkg = v2, h2, p2
+			}
+			if pkg != nil {
+				a.Version = useVer
+				a.DownloadURL = str(pkg, "download_url")
+				// 0.6.303：架构信息——选中包架构（详情页「架构」行展示；arm 设备
+				// 安装时 currentArch()=arm 自动选中 arm 包，x86→all 回退不变）。
+				a.Arch = hitArch
 				if s := str(pkg, "sha256"); s != "" {
 					a.Sha256 = s
 				}
@@ -954,15 +1024,18 @@ func translateEntry(name string, m map[string]any, srcName, repoURL, base string
 				} else if n := anyInt(pkg, "size"); n > 0 {
 					a.SizeBytes = int64(n)
 				}
-				// 注意：不把 release 说明回填到顶层 Changelog——
-				// parseChangelogEntries 已优先用 ReleaseChangelogs 生成
-				// 版本化条目，回填会产生一条版本为空的重复条目。
-				if a.UpdatedAt == "" {
-					if rm, ok := rel[ver].(map[string]any); ok {
+				if rm, ok := rel[useVer].(map[string]any); ok {
+					if a.UpdatedAt == "" {
 						a.UpdatedAt = str(rm, "updated_at")
+					}
+					if pkgs, ok2 := rm["packages"].(map[string]any); ok2 {
+						a.Archs = pkgsWithDownload(pkgs)
 					}
 				}
 			}
+			// 注意：不把 release 说明回填到顶层 Changelog——
+			// parseChangelogEntries 已优先用 ReleaseChangelogs 生成
+			// 版本化条目，回填会产生一条版本为空的重复条目。
 		}
 		// 0.6.326z3：包级体积无条件兜底。旧版把整段包级解析门控在
 		// 「顶层缺 version/download_url」里，于是「顶层 version/download_url
@@ -971,7 +1044,15 @@ func translateEntry(name string, m map[string]any, srcName, repoURL, base string
 		// 现改为：条目级拿不到可用体积时，一律回落到该条目版本（缺失则
 		// bestRelease）的包级 size（协议单位=字节，经合理性区间校验）。
 		if a.SizeBytes == 0 {
-			if _, _, pkg := releaseFor(rel, a.Version); pkg != nil {
+			// 0.6.670：只认「当前展示版本」的包级体积（packageForVersion 不跨版本），
+			// 避免最新版无本机包时把旧版体积抄到新版本上。
+			_, pkg := packageForVersion(rel, a.Version, currentArch())
+			if pkg == nil && a.Version == "" {
+				if _, _, p := bestRelease(rel, currentArch()); p != nil {
+					pkg = p
+				}
+			}
+			if pkg != nil {
 				if n := anyInt(pkg, "size_bytes"); sanePkgSize(n) {
 					a.SizeBytes = int64(n)
 				} else if n := anyInt(pkg, "size"); sanePkgSize(n) {
@@ -984,14 +1065,31 @@ func translateEntry(name string, m map[string]any, srcName, repoURL, base string
 		// packages 提取，否则详情页只显示顶层单架构（0.6.303 起该提取
 		// 门控在 DownloadURL=="" 里，混合形态漏掉）。
 		if len(a.Archs) == 0 {
-			if ver, hitArch, _ := bestRelease(rel, currentArch()); ver != "" {
-				if a.Arch == "" {
-					a.Arch = hitArch
-				}
-				if rm, ok := rel[ver].(map[string]any); ok {
-					if pkgs, ok2 := rm["packages"].(map[string]any); ok2 {
-						a.Archs = pkgsWithDownload(pkgs)
+			// 0.6.670：架构清单优先取「当前展示版本」的 packages——本机无匹配包
+			//（如 x86 上的 arm-only 应用）也要显示「arm」，但 Arch 保持空，不伪装
+			// 成本机可安装；版本与架构必须来自同一条 release，不能跨版本拼。
+			rm := topRel
+			if a.Version != "" && rel[a.Version] != nil {
+				rm, _ = rel[a.Version].(map[string]any)
+			}
+			if rm == nil || a.Version == "" {
+				if ver, hitArch, _ := bestRelease(rel, currentArch()); ver != "" {
+					rm, _ = rel[ver].(map[string]any)
+					if a.Arch == "" {
+						a.Arch = hitArch
 					}
+				}
+			}
+			if rm != nil {
+				if pkgs, ok := rm["packages"].(map[string]any); ok {
+					a.Archs = pkgsWithDownload(pkgs)
+				}
+			}
+			// 混合形态（顶层便捷链接 + releases）下，顶层链接未声明架构时仍要
+			// 用本版本 packages 的命中架构补齐 Arch（0.6.352 语义，0.6.670 保持）。
+			if a.Arch == "" {
+				if hitArch, pkg := packageForVersion(rel, a.Version, currentArch()); pkg != nil {
+					a.Arch = hitArch
 				}
 			}
 		}
@@ -1060,7 +1158,33 @@ func translateEntry(name string, m map[string]any, srcName, repoURL, base string
 	// 无任何下载字段（releases/平铺/arch_diff 全缺）但有版本：按 FnDepot 社区约定
 	// 从仓库内 <appname>/<appname>.fpk 构造直链（Docker 应用不走此约定）。
 	// 有实测 base 时按它拼（自动适配 master/main），否则回退 raw main 猜测。
-	if a.DownloadURL == "" && a.Version != "" && a.IsDocker != "true" {
+	// 0.6.670：源已用 releases.packages 明确「本机架构没有包」时不做约定直链猜测
+	//（那会拼出异架构/不存在的 <app>/<app>.fpk，等于给不适用应用发假下载链接）。
+	// 只认「协议已声明的架构键」（x86/arm/all/amd64/arm64）——若源用了奇怪
+	// 键名，按旧口径仍允许约定直链兜底，避免把能用的源弄空。
+	guessConventionOK := true
+	if topRel != nil {
+		if pkgs, ok := topRel["packages"].(map[string]any); ok && len(pkgs) > 0 {
+			recognized, compatible := false, false
+			for k, v := range pkgs {
+				if k != "x86" && k != "arm" && k != "all" && k != "amd64" && k != "arm64" {
+					continue
+				}
+				p, ok := v.(map[string]any)
+				if !ok || strings.TrimSpace(str(p, "download_url")) == "" {
+					continue
+				}
+				recognized = true
+				if k == currentArch() || k == "all" {
+					compatible = true
+				}
+			}
+			if recognized && !compatible {
+				guessConventionOK = false
+			}
+		}
+	}
+	if a.DownloadURL == "" && a.Version != "" && a.IsDocker != "true" && guessConventionOK {
 		if base != "" {
 			a.DownloadURL = strings.TrimRight(base, "/") + "/" + name + "/" + name + ".fpk"
 		} else if strings.Contains(repoURL, "github.com/") {

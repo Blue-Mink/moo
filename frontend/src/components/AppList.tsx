@@ -51,6 +51,8 @@ interface AppListProps {
   onUnignoreUpdate?: (app: AppInfo) => void;
   /** 0.6.362：卡面「安装」（本地缓存 FPK）完成后刷新目录 */
   onInstallDone?: () => void;
+  /** 0.6.671（用户令）：卡面「⋯ 更多」分享 */
+  onShare?: (app: AppInfo) => void;
 }
 
 const getEmptyMessage = (filterType?: string) => {
@@ -64,7 +66,7 @@ const getEmptyMessage = (filterType?: string) => {
   }
 };
 
-const AppList: React.FC<AppListProps> = ({ apps, loading, onInstall, onUpdate, upgradeAllowed, onDetail, onCancelOp, filterType, appOperations, searchQuery, onSourceFilter, onAuthorFilter, onDistributorFilter, onOpenApp, activeTerms, favoriteSet, onToggleFavorite, clickMode = 'double', highlightKey, onControl, controlling, onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone }) => {
+const AppList: React.FC<AppListProps> = ({ apps, loading, onInstall, onUpdate, upgradeAllowed, onDetail, onCancelOp, filterType, appOperations, searchQuery, onSourceFilter, onAuthorFilter, onDistributorFilter, onOpenApp, activeTerms, favoriteSet, onToggleFavorite, clickMode = 'double', highlightKey, onControl, controlling, onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone, onShare }) => {
   // 渐进渲染：apps 集合变化（搜索/筛选/刷新后首尾不同）时回到首批；
   // 内容相同的重复拉取（安装/启停后刷新）不重置，避免用户滚动位置被弹回。
   const [visible, setVisible] = useState(PAGE_SIZE);
@@ -171,6 +173,7 @@ const AppList: React.FC<AppListProps> = ({ apps, loading, onInstall, onUpdate, u
             onIgnoreUpdate={onIgnoreUpdate}
             onUnignoreUpdate={onUnignoreUpdate}
             onInstallDone={onInstallDone}
+            onShare={onShare}
           />
         </Suspense>
         </div>

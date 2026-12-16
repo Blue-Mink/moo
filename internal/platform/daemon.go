@@ -53,6 +53,51 @@ const (
 	routeStopTask       = "/rpc/v1/stop/task"
 )
 
+// UserAccessScope 是 fnOS 平台「文件/用户授权路径」的 api-scope 标识。
+// 安装/升级任务可通过 systemParameters.apiScope 传 trim.file.userAccess=true|false
+// 表达用户是否同意授予该权限（新增权限时前端会先弹升级确认收集决策）。
+const UserAccessScope = "trim.file.userAccess"
+
+// ScopeContains 报告 scopes 中是否包含 want（忽略空白与重复）。
+func ScopeContains(scopes []string, want string) bool {
+	for _, s := range scopes {
+		if strings.TrimSpace(s) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsUserAccessScope 报告目标版本的 apiScope 是否「新增」了
+// trim.file.userAccess（目标含、旧版不含）——需要用户明确决策。
+func NeedsUserAccessScope(apiScope, oldAPIScope []string) bool {
+	return ScopeContains(apiScope, UserAccessScope) && !ScopeContains(oldAPIScope, UserAccessScope)
+}
+
+// NormalizeScopes 返回稳定可 JSON 序列化的 scope 列表（nil → 空切片）。
+func NormalizeScopes(scopes []string) []string {
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// applyAPIScope 把调用方明确的用户授权决策写入 systemParameters.apiScope。
+// - userAccess == nil：不替用户授权；keepEmpty=true 时保留旧行为空 map；
+// - userAccess != nil：写入 {"trim.file.userAccess": true|false}。
+func applyAPIScope(sysParams map[string]any, userAccess *bool, keepEmpty bool) {
+	if userAccess == nil {
+		if keepEmpty {
+			sysParams["apiScope"] = map[string]any{}
+		}
+		return
+	}
+	sysParams["apiScope"] = map[string]any{UserAccessScope: *userAccess}
+}
+
 const (
 	daemonStatusRunning        = 1
 	daemonStatusSuccess        = 2
@@ -159,13 +204,18 @@ func (e *DaemonError) Error() string {
 // 回收任务记录**——若只靠轮询 common/status，错误会被吞成「任务不再持有」。
 // 上层用 errors.As 取出缺项与向导定义，交给用户确认后带 customParameters 重试。
 type WizardRequiredError struct {
-	App     string
-	Version string
-	Missing []string
-	Content json.RawMessage
+	App         string
+	Version     string
+	Missing     []string
+	Content     json.RawMessage
+	APIScope    []string
+	OldAPIScope []string
 }
 
 func (e *WizardRequiredError) Error() string {
+	if len(e.Missing) == 0 {
+		return fmt.Sprintf("%s v%s 需要先完成升级确认（授权范围有变更）", e.App, e.Version)
+	}
 	return fmt.Sprintf("%s v%s 需要先完成升级确认（必填：%s）",
 		e.App, e.Version, strings.Join(e.Missing, "、"))
 }
@@ -175,9 +225,11 @@ func (e *WizardRequiredError) Error() string {
 // 不需要新增 `/update-wizard` 端点，也不必为了「探测向导」先下载目标包。
 func (e *WizardRequiredError) ErrorDetail() map[string]any {
 	wizard := map[string]any{
-		"appname":    e.App,
-		"version":    e.Version,
-		"has_wizard": true,
+		"appname":       e.App,
+		"version":       e.Version,
+		"has_wizard":    true,
+		"api_scope":     NormalizeScopes(e.APIScope),
+		"old_api_scope": NormalizeScopes(e.OldAPIScope),
 	}
 	if len(e.Content) > 0 {
 		var content any
@@ -185,11 +237,15 @@ func (e *WizardRequiredError) ErrorDetail() map[string]any {
 			wizard["content"] = content
 		}
 	}
+	missing := e.Missing
+	if missing == nil {
+		missing = []string{}
+	}
 	return map[string]any{
 		"kind":    "wizard_required",
 		"appname": e.App,
 		"version": e.Version,
-		"missing": e.Missing,
+		"missing": missing,
 		"wizard":  wizard,
 	}
 }
@@ -537,6 +593,10 @@ type wizardInfo struct {
 	// HasLicense 平台返回的「需要接受许可协议」标记（0.6.5xx）。
 	// 此前未解析：遇到需要许可的版本时平台报错但无法给出可读原因。
 	HasLicense bool `json:"hasLicense"`
+	// APIScope / OldAPIScope 平台安装/升级任务所需与当前已装实例的 api-scope。
+	// 当 APIScope 新增 trim.file.userAccess 时需要用户明确决策（授权/拒绝）。
+	APIScope    []string `json:"apiScope"`
+	OldAPIScope []string `json:"oldApiScope"`
 }
 
 type infoResponse struct {
@@ -612,6 +672,8 @@ type AppWizard struct {
 	HasWizard       bool
 	Content         json.RawMessage
 	InstallVolumeID int
+	APIScope        []string
+	OldAPIScope     []string
 }
 
 // FetchWizard 暂存 fpk 并读取向导定义（不安装）。
@@ -643,6 +705,8 @@ func FetchWizard(ctx context.Context, staged *StagedPackage) (*AppWizard, error)
 		HasWizard:       w.HasWizard,
 		Content:         w.WizardContent,
 		InstallVolumeID: w.InstalledVolumeID,
+		APIScope:        w.APIScope,
+		OldAPIScope:     w.OldAPIScope,
 	}, nil
 }
 
@@ -1107,6 +1171,13 @@ func WaitTask(ctx context.Context, taskID, what string, budget time.Duration, on
 // volume>0 = 调用方已解析的安装卷（设置「应用安装位置」/DefaultVolume 兜底），
 // 0.6.325：FPK 链路透传用户配置卷，不再硬编码 0 走探测。
 func InstallFpk(ctx context.Context, staged *StagedPackage, volume int, startAfter bool, params []WizardParam, onProgress func(float64)) error {
+	return InstallFpkWithScope(ctx, staged, volume, startAfter, params, nil, onProgress)
+}
+
+// InstallFpkWithScope 是 InstallFpk 的带用户授权决策版本：
+// userAccess 为 nil 时不写 systemParameters.apiScope（不替用户授权）；
+// 非 nil 时写入 {"trim.file.userAccess": *userAccess}。
+func InstallFpkWithScope(ctx context.Context, staged *StagedPackage, volume int, startAfter bool, params []WizardParam, userAccess *bool, onProgress func(float64)) error {
 	if staged.Installed {
 		return fmt.Errorf("%s 已安装，请使用升级功能", staged.AppName)
 	}
@@ -1128,10 +1199,14 @@ func InstallFpk(ctx context.Context, staged *StagedPackage, volume int, startAft
 		// false，与官方 cloud 通道的 true 不一致，用户装完社区应用还得手动启动）。
 		"immediateStart": startAfter,
 	}
+	applyAPIScope(sysParams, userAccess, false)
 	// 0.6.613：新装同样做签名确认。fnOS 1.2.1202 起 install/task 也校验包签名
 	// （未签名/自签无效且缺 signatureConfirmation 时以 10900 拒绝）；此前只有
 	// 升级通道回传，安装通道是治理盲区。install/info 取不到时保持旧行为（不阻断）。
 	if info, ierr := fetchInstallInfo(ctx, staged); ierr == nil {
+		if verr := ValidateWizardFileParams(info.WizardInfo.WizardContent, params); verr != nil {
+			return fmt.Errorf("%s 安装参数无效：%w", staged.AppName, verr)
+		}
 		conf, ok := info.PackageVerification.signatureConfirmation()
 		if !ok {
 			return fmt.Errorf("%s 的安装包签名需要人工确认，但应用中心未返回可确认的包指纹；请在飞牛应用中心「手动安装」上传本 FPK 完成安装", staged.AppName)
@@ -1160,6 +1235,11 @@ func InstallFpk(ctx context.Context, staged *StagedPackage, volume int, startAft
 
 // UpgradeFpk 就地升级已安装应用（保留 @appdata；volume 取应用当前所在卷）。
 func UpgradeFpk(ctx context.Context, staged *StagedPackage, params []WizardParam, onProgress func(float64)) error {
+	return UpgradeFpkWithScope(ctx, staged, params, nil, onProgress)
+}
+
+// UpgradeFpkWithScope 是 UpgradeFpk 的带用户授权决策版本。
+func UpgradeFpkWithScope(ctx context.Context, staged *StagedPackage, params []WizardParam, userAccess *bool, onProgress func(float64)) error {
 	if !staged.Installed {
 		return fmt.Errorf("%s 尚未安装，无法升级", staged.AppName)
 	}
@@ -1183,12 +1263,34 @@ func UpgradeFpk(ctx context.Context, staged *StagedPackage, params []WizardParam
 	if params == nil {
 		params = []WizardParam{}
 	}
+	if info.WizardInfo.HasWizard && len(info.WizardInfo.WizardContent) > 0 {
+		if len(params) == 0 {
+			if filled, _, ferr := AutoFillWizardParams(info.WizardInfo.WizardContent); ferr == nil {
+				params = filled
+			}
+		}
+		if verr := ValidateWizardFileParams(info.WizardInfo.WizardContent, params); verr != nil {
+			return fmt.Errorf("%s 升级参数无效：%w", staged.AppName, verr)
+		}
+	}
+	// 升级确认：必填缺项或新增 userAccess 授权范围且调用方未给出决策时，
+	// 提前返回 WizardRequiredError（而不是等平台 19000/10900 回收任务）。
+	missing := unsatisfiedRequired(info.WizardInfo.WizardContent, params)
+	scopePending := userAccess == nil && NeedsUserAccessScope(info.WizardInfo.APIScope, info.WizardInfo.OldAPIScope)
+	if len(missing) > 0 || scopePending {
+		return &WizardRequiredError{
+			App: staged.AppName, Version: staged.Version,
+			Missing: missing, Content: info.WizardInfo.WizardContent,
+			APIScope: info.WizardInfo.APIScope, OldAPIScope: info.WizardInfo.OldAPIScope,
+		}
+	}
 	sysParams := map[string]any{
 		"agreedToProtocol": true,
 		"installVolumeID":  volume,
 		"dataVolumeId":     volume,
 		"immediateStart":   false,
 	}
+	applyAPIScope(sysParams, userAccess, false)
 	conf, ok := info.PackageVerification.signatureConfirmation()
 	if !ok {
 		return fmt.Errorf("%s 的安装包签名需要人工确认，但应用中心未返回可确认的包指纹；请在飞牛应用中心「手动安装」上传本次 FPK 完成升级（切勿先卸载原应用）", staged.AppName)
@@ -1224,6 +1326,11 @@ func UpgradeFpk(ctx context.Context, staged *StagedPackage, params []WizardParam
 // 目录 0.1.16，升级目标 0.2.4，下载/升级通道按 upgradeInfo 版本才成功）。
 // onProgress 回调进度 0~100。
 func UpgradeCloud(ctx context.Context, appName, sourceID, upgradeVersion string, customParams []WizardParam, onProgress func(float64)) error {
+	return UpgradeCloudWithScope(ctx, appName, sourceID, upgradeVersion, customParams, nil, onProgress)
+}
+
+// UpgradeCloudWithScope 是 UpgradeCloud 的带用户授权决策版本。
+func UpgradeCloudWithScope(ctx context.Context, appName, sourceID, upgradeVersion string, customParams []WizardParam, userAccess *bool, onProgress func(float64)) error {
 	if sourceID == "" {
 		return fmt.Errorf("%s 缺少应用中心 sourceID，无法走官方通道升级", appName)
 	}
@@ -1314,16 +1421,23 @@ func UpgradeCloud(ctx context.Context, appName, sourceID, upgradeVersion string,
 	// 升级向导预检（0.6.5xx）：平台直到 update/task 阶段才校验必填项并回
 	// 19000，随即回收任务记录 —— 轮询端只能报「不再持有任务」。这里用
 	// update/info 已返回的 wizardContent 提前判定，缺项交给用户确认。
+	var missing []string
 	if info.WizardInfo.HasWizard && len(info.WizardInfo.WizardContent) > 0 {
 		if len(customParams) == 0 {
 			if filled, _, ferr := AutoFillWizardParams(info.WizardInfo.WizardContent); ferr == nil {
 				customParams = filled // 只填有 initValue 的字段，不替用户同意任何勾选项
 			}
 		}
-		if missing := unsatisfiedRequired(info.WizardInfo.WizardContent, customParams); len(missing) > 0 {
-			return &WizardRequiredError{App: appName, Version: upgradeVersion,
-				Missing: missing, Content: info.WizardInfo.WizardContent}
+		if verr := ValidateWizardFileParams(info.WizardInfo.WizardContent, customParams); verr != nil {
+			return fmt.Errorf("%s 升级参数无效：%w", appName, verr)
 		}
+		missing = unsatisfiedRequired(info.WizardInfo.WizardContent, customParams)
+	}
+	scopePending := userAccess == nil && NeedsUserAccessScope(info.WizardInfo.APIScope, info.WizardInfo.OldAPIScope)
+	if len(missing) > 0 || scopePending {
+		return &WizardRequiredError{App: appName, Version: upgradeVersion,
+			Missing: missing, Content: info.WizardInfo.WizardContent,
+			APIScope: info.WizardInfo.APIScope, OldAPIScope: info.WizardInfo.OldAPIScope}
 	}
 	var task struct {
 		TaskID string `json:"taskId"`
@@ -1334,6 +1448,7 @@ func UpgradeCloud(ctx context.Context, appName, sourceID, upgradeVersion string,
 		"dataVolumeId":     volume,
 		"immediateStart":   true,
 	}
+	applyAPIScope(sysParams, userAccess, false)
 	conf, ok := info.PackageVerification.signatureConfirmation()
 	if !ok {
 		return fmt.Errorf("%s 的安装包签名需要人工确认，但应用中心未返回可确认的包指纹；请在飞牛应用中心完成更新", appName)
@@ -1427,6 +1542,11 @@ func DownloadCloud(ctx context.Context, appName, sourceID, version string, volum
 //
 // volume 为目标存储卷（调用方已解析默认卷/用户选择）。onProgress 报告 0~100。
 func InstallCloud(ctx context.Context, appName, sourceID, version string, volume int, startAfter bool, customParams []WizardParam, onProgress func(float64)) error {
+	return InstallCloudWithScope(ctx, appName, sourceID, version, volume, startAfter, customParams, nil, onProgress)
+}
+
+// InstallCloudWithScope 是 InstallCloud 的带用户授权决策版本。
+func InstallCloudWithScope(ctx context.Context, appName, sourceID, version string, volume int, startAfter bool, customParams []WizardParam, userAccess *bool, onProgress func(float64)) error {
 	if sourceID == "" {
 		return fmt.Errorf("%s 缺少应用中心 sourceID，无法走官方通道", appName)
 	}
@@ -1499,18 +1619,19 @@ func InstallCloud(ctx context.Context, appName, sourceID, version string, volume
 	var task struct {
 		TaskID string `json:"taskId"`
 	}
+	sysParams := map[string]any{
+		"agreedToProtocol": true,
+		"installVolumeID":  volume,
+		"dataVolumeId":     volume,
+		// 0.6.613：是否安装后立即启动由设置决定（此前硬编码 true）。
+		"immediateStart": startAfter,
+	}
+	applyAPIScope(sysParams, userAccess, true) // nil 保留旧行为空 map
 	if err := daemonCallRetryBusy(ctx, routeInstallTask, map[string]any{
-		"appName":     appName,
-		"version":     version,
-		"packageType": "cloud",
-		"systemParameters": map[string]any{
-			"agreedToProtocol": true,
-			"installVolumeID":  volume,
-			"dataVolumeId":     volume,
-			// 0.6.613：是否安装后立即启动由设置决定（此前硬编码 true）。
-			"immediateStart": startAfter,
-			"apiScope":       map[string]any{},
-		},
+		"appName":          appName,
+		"version":          version,
+		"packageType":      "cloud",
+		"systemParameters": sysParams,
 		"customParameters": customParams,
 		"language":         "zh-CN",
 	}, &task); err != nil {
@@ -1537,6 +1658,8 @@ func FetchCloudWizard(ctx context.Context, appName, version string) (*AppWizard,
 		HasWizard:       info.WizardInfo.HasWizard,
 		Content:         info.WizardInfo.WizardContent,
 		InstallVolumeID: info.WizardInfo.InstalledVolumeID,
+		APIScope:        info.WizardInfo.APIScope,
+		OldAPIScope:     info.WizardInfo.OldAPIScope,
 	}, nil
 }
 
@@ -1681,8 +1804,10 @@ type InstalledApp struct {
 	Version  string `json:"version"`
 	Source   string `json:"source"`
 	SourceID string `json:"sourceID,omitempty"`
-	Status   string `json:"status"`
-	Icon     string `json:"icon"`
+	// ManualInstall 平台标注「手动安装」（非官方目录/商店安装；0.6.667 归属裁决用）。
+	ManualInstall bool   `json:"manualInstall,omitempty"`
+	Status        string `json:"status"`
+	Icon          string `json:"icon"`
 	// Docker 标记该应用是 Docker 类（0.6.348：真实运行态探测用它选判定通道）。
 	Docker      bool `json:"docker"`
 	IsOpen      bool `json:"isOpen"`
@@ -1718,16 +1843,18 @@ func ListInstalled(ctx context.Context) ([]InstalledApp, error) {
 	var resp struct {
 		Total int `json:"total"`
 		List  []struct {
-			AppName     string       `json:"appName"`
-			Name        string       `json:"name"`
-			Version     string       `json:"version"`
-			Source      string       `json:"source"`
-			SourceID    string       `json:"sourceID"`
-			Status      string       `json:"status"`
-			Icon        string       `json:"icon"`
-			Docker      bool         `json:"docker"`
-			UpgradeInfo *UpgradeInfo `json:"upgradeInfo"`
-			Control     struct {
+			AppName  string `json:"appName"`
+			Name     string `json:"name"`
+			Version  string `json:"version"`
+			Source   string `json:"source"`
+			SourceID string `json:"sourceID"`
+			// ManualInstall 平台对本地/第三方 FPK 安装的标注（0.6.667）。
+			ManualInstall bool         `json:"manualInstall"`
+			Status        string       `json:"status"`
+			Icon          string       `json:"icon"`
+			Docker        bool         `json:"docker"`
+			UpgradeInfo   *UpgradeInfo `json:"upgradeInfo"`
+			Control       struct {
 				IsOpen      bool `json:"isOpen"`
 				IsStartStop bool `json:"isStartStop"`
 				IsUninstall bool `json:"isUninstall"`
@@ -1753,8 +1880,8 @@ func ListInstalled(ctx context.Context) ([]InstalledApp, error) {
 	for _, d := range resp.List {
 		a := InstalledApp{
 			AppName: d.AppName, Name: d.Name, Version: d.Version, Source: d.Source,
-			SourceID: d.SourceID,
-			Status:   d.Status, Icon: d.Icon, Docker: d.Docker,
+			SourceID: d.SourceID, ManualInstall: d.ManualInstall,
+			Status: d.Status, Icon: d.Icon, Docker: d.Docker,
 			IsOpen: d.Control.IsOpen, IsStartStop: d.Control.IsStartStop,
 			IsUninstall: d.Control.IsUninstall, Upgrade: d.Control.Upgrade,
 		}

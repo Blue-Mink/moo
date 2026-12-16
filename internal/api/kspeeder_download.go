@@ -308,5 +308,5 @@ func (s *Server) kspeederInstallSSE(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.installFpkFileSSE(w, f, r, dst)
+	s.installFpkFileSSE(w, f, r, dst, nil)
 }

@@ -861,7 +861,7 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 					}
 					defer release()
 				}
-				return s.runOfficialUpgrade(c, j.appName, nil, p)
+				return s.runOfficialUpgrade(c, j.appName, nil, nil, p)
 			}
 		} else {
 			run = func(c context.Context, p func(string, float64)) error {
@@ -3940,9 +3940,9 @@ func (s *Server) fpkDownloadWizard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("缓存文件不存在"))
 		return
 	}
-	members, err := readFpkMembers(p, []string{"wizard/install", "manifest"})
+	members, err := readFpkMembers(p, []string{"wizard/install", "manifest", "config/resource"})
 	if err != nil {
-		writeJSON(w, map[string]any{"has_wizard": false, "error": err.Error()})
+		writeJSON(w, addScopeFields(map[string]any{"has_wizard": false, "error": err.Error()}, nil, nil))
 		return
 	}
 	var content []any
@@ -3954,12 +3954,22 @@ func (s *Server) fpkDownloadWizard(w http.ResponseWriter, r *http.Request) {
 			hasWizard = true
 		}
 	}
-	writeJSON(w, map[string]any{
+	// 从包内 config/resource 的 api-scope 解析权限范围（旧包无此文件 → 空数组）。
+	var apiScope []string
+	if raw := members["config/resource"]; len(raw) > 0 {
+		var res struct {
+			APIScope []string `json:"api-scope"`
+		}
+		if jsonUnmarshal(raw, &res) == nil {
+			apiScope = res.APIScope
+		}
+	}
+	writeJSON(w, addScopeFields(map[string]any{
 		"appname":    nameFromFpk(name),
 		"version":    fpkManifestVersion(members["manifest"]),
 		"has_wizard": hasWizard,
 		"content":    content,
-	})
+	}, apiScope, nil))
 }
 
 // installDownloadSSE 安装已下载缓存里的 FPK（daemon 本地安装）。
@@ -4029,7 +4039,7 @@ func (s *Server) installPathSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[fpk] 按路径安装: %s", abs)
-	s.installFpkFileSSE(w, f, r, abs)
+	s.installFpkFileSSE(w, f, r, abs, nil)
 }
 
 // validateLocalFpkPath 校验「按服务端路径安装」的入参：
@@ -4088,6 +4098,11 @@ func validateLocalFpkPathIn(raw, rootPrefix string) (string, error) {
 }
 
 func (s *Server) installDownloadSSE(w http.ResponseWriter, r *http.Request) {
+	allow, aerr := parseAllowUserAuthorizationPaths(r)
+	if aerr != nil {
+		writeErr(w, http.StatusBadRequest, aerr)
+		return
+	}
 	f := sseStart(w)
 	name := filepath.Base(r.PathValue("name"))
 	if !isFpk(name) {
@@ -4099,12 +4114,12 @@ func (s *Server) installDownloadSSE(w http.ResponseWriter, r *http.Request) {
 		sseSend(w, f, map[string]any{"step": "error", "error": "缓存文件不存在"})
 		return
 	}
-	s.installFpkFileSSE(w, f, r, p)
+	s.installFpkFileSSE(w, f, r, p, allow)
 }
 
 // installFpkFileSSE 从 Downloads 里的一个 FPK 文件安装/升级（暂存 → 向导参数 →
 // 平台安装 → 结果确认）。installDownloadSSE 与 KSpeeder 下载安装（0.6.524）共用。
-func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *http.Request, p string) {
+func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *http.Request, p string, userAccess *bool) {
 	name := filepath.Base(p)
 	appName := nameFromFpk(name)
 	sseSend(w, f, map[string]any{"step": "stage", "progress": 10, "message": "暂存安装包…"})
@@ -4179,7 +4194,7 @@ func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *htt
 		}
 	}
 	sseSend(w, f, map[string]any{"step": "install", "progress": 30, "message": what + " " + appName + "…"})
-	err = platform.InstallStaged(r.Context(), staged, params, s.cfg().InstallVolume, s.installAutoStart(), func(frac float64) {
+	err = platform.InstallStagedWithScope(r.Context(), staged, params, s.cfg().InstallVolume, s.installAutoStart(), userAccess, func(frac float64) {
 		// 平台进度可能以千分比上报（2110 = 21.1%），统一归一化为 0-1 比例
 		// （0.6.325 H4：规则抽至 platform.NormalizeProgress，两条安装通道共用）。
 		sseSend(w, f, map[string]any{"step": "install", "progress": 30 + platform.NormalizeProgress(frac)*65, "message": what + "中…"})
@@ -4223,6 +4238,9 @@ func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *htt
 		return
 	}
 	platform.RemoveStagedPackage(staged.Path)
+	if s.InstalledMeta != nil {
+		s.InstalledMeta.Forget(staged.AppName)
+	}
 	if s.Attr != nil {
 		// 本地 FPK 安装成功：不再有任何「源归属」证据，清掉旧账本。
 		s.Attr.Forget(staged.AppName)

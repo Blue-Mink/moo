@@ -57,6 +57,8 @@ type Server struct {
 	Pipe        *pipeline.Pipeline
 	// Attr 安装账本（2026-12-11）：同名应用归属的确定性证据；nil = 无账本。
 	Attr *attribution.Ledger
+	// InstalledMeta 已装包归属事实（2026-12-14）：manifest 作者信息落盘，归属优先采信。
+	InstalledMeta *attribution.InstalledMeta
 	// 0.6.617：下载目录可写性探测缓存（60s）。避免设置页每次 GET 都摸磁盘。
 	dlProbeMu  sync.Mutex
 	dlProbeAt  time.Time
@@ -431,6 +433,8 @@ func (s *Server) Handler(trust bool) http.Handler {
 	mux.HandleFunc("POST /api/backups/{name}/restore", s.requireAdmin(s.restoreBackup))
 	mux.HandleFunc("GET /api/settings/download-dirs", s.requireAdmin(s.downloadDirOptions))
 	mux.HandleFunc("GET /api/settings/download-dirs/browse", s.requireAdmin(s.browseDownloadDirs))
+	mux.HandleFunc("GET /api/fs/browse", s.requireAdmin(s.fsBrowse))
+	mux.HandleFunc("POST /api/fs/mkdir", s.requireAdmin(s.fsMkdir))
 	// 0.6.325 安全加固 R3：两个镜像健康端点由 requireAdmin 守卫（此前无鉴权）。
 	// 前端调用点仅管理员设置页（GitHub/Docker 测速按钮与自动加载）；
 	// GET 版 requireAdmin 只校验 Trusted+IsAdmin，不要求 X-Moo-Admin 头。

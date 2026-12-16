@@ -8,8 +8,6 @@ package api
 // 仍不唯一则不翻（宁可漏改，不可错改）。
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 
 	"moo/internal/attribution"
@@ -21,6 +19,7 @@ import (
 type canonicalPlatformCtx struct {
 	installed map[string]platform.InstalledApp
 	ledger    *attribution.Ledger
+	meta      *attribution.InstalledMeta
 }
 
 // platformTracked：应用中心登记的安装（官方目录/官方源），规范卡必须保持官方卡。
@@ -38,7 +37,7 @@ func strictVersionEqual(a, b string) bool {
 }
 
 // evidenceCanonicalPick 按证据选一张卡；-1=不改（r 为 "" 或 "ambiguous"）。
-func evidenceCanonicalPick(out []AppInfo, idxs []int, name, installed string, ledger *attribution.Ledger) (int, string) {
+func evidenceCanonicalPick(out []AppInfo, idxs []int, name, installed string, ledger *attribution.Ledger, meta *attribution.InstalledMeta) (int, string) {
 	if strings.TrimSpace(installed) == "" {
 		return -1, ""
 	}
@@ -61,7 +60,7 @@ func evidenceCanonicalPick(out []AppInfo, idxs []int, name, installed string, le
 	if len(matches) == 1 {
 		return matches[0], "version"
 	}
-	d := manifestDistributorFor(name)
+	d := manifestDistributorFor(name, installed, meta)
 	if len(matches) > 1 {
 		if d != "" {
 			var hits []int
@@ -114,18 +113,19 @@ func versionNotOlder(latest, installed string) bool {
 	return source.CompareVersion(latest, installed) >= 0
 }
 
-// installedManifestDistributor 读已装包 manifest，回退 FPK 缓存索引；拿不到返回空。
-func installedManifestDistributor(appName string) string {
-	if loc := installLocCache.lookup(appName); loc.Path != "" {
-		if b, err := os.ReadFile(filepath.Join(loc.Path, "manifest")); err == nil {
-			for _, line := range strings.Split(string(b), "\n") {
-				k, v, ok := strings.Cut(line, "=")
-				if ok && strings.EqualFold(strings.TrimSpace(k), "distributor") {
-					if v = strings.TrimSpace(v); v != "" {
-						return v
-					}
-				}
-			}
+// installedManifestDistributor 读已装包 manifest（持久化事实优先），回退 FPK 缓存索引；拿不到返回空。
+// 0.6.667：路径改为候选根目录（/var/apps 优先）——installLocCache 为「安装位置」优先
+// @appcenter，而 manifest 实际只落在 /var/apps/<app>/（实测 50 个 @appcenter 目录仅 1 个带 manifest）。
+func installedManifestDistributor(appName, installedVersion string, meta *attribution.InstalledMeta) string {
+	if f, ok := installedFactsFor(meta, appName, installedVersion); ok {
+		if f.Distributor != "" {
+			return f.Distributor
+		}
+		// 0.6.670：manifest 常只写 maintainer（实测 fnmedia-ext 无 distributor，
+		// maintainer=yujian0815）。源领先已装版本时版本号对不上，缺了这条作者
+		// 证据就会退回「组内第一张卡」，把已装 1.4.21 归到 1.4.19 的别家卡上。
+		if f.Maintainer != "" {
+			return f.Maintainer
 		}
 	}
 	if info, ok := fpkLocalInstance.Lookup(appName); ok && strings.TrimSpace(info.Distributor) != "" {

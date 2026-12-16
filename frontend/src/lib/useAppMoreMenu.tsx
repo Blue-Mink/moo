@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import type { AppInfo, AppOperation } from '../api/client';
 import { availableVersionLabel, downloadFpk, fetchFpkDownloadWizard, installFpkDownload } from '../api/client';
 import { toast } from 'sonner';
-import { Bell, BellOff, Download, Loader2, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
+import { wizardNeedsDialog } from '@/lib/wizardScope';
+import { Bell, BellOff, Download, Loader2, Play, RefreshCw, Share2, Square, Trash2 } from 'lucide-react';
 import type { MoreMenuItem } from '@/components/MoreMenu';
 import { loadFpkFiles, pickCachedFpk } from '@/lib/fpkCache';
 
@@ -28,6 +29,8 @@ interface Opts {
   onInstalled?: () => void;
   /** 需要向导参数时转详情页 */
   onNeedDetail?: (app: AppInfo) => void;
+  /** 0.6.671（用户令）：列表/收藏卡「⋯ 更多」也提供分享（与详情页同一入口） */
+  onShare?: (app: AppInfo) => void;
   /** P1-4 已下架：只留启停 / 卸载，不再提供「更新 / 忽略更新 / 下载·安装本地包」 */
   delisted?: boolean;
 }
@@ -35,7 +38,7 @@ interface Opts {
 export function useAppMoreMenu(opts: Opts): { items: MoreMenuItem[]; dangerItems: MoreMenuItem[]; fpkBusy: boolean } {
   const {
     app, operation, isInstalled, canUpdate, controlBusy, controlling,
-    onUpdate, onControl, onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstalled, onNeedDetail,
+    onUpdate, onControl, onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstalled, onNeedDetail, onShare,
     delisted = false,
   } = opts;
 
@@ -75,7 +78,7 @@ export function useAppMoreMenu(opts: Opts): { items: MoreMenuItem[]; dangerItems
     setFpkBusy(true);
     fetchFpkDownloadWizard(name)
       .then((wz) => {
-        if (wz.has_wizard && (wz.content?.length ?? 0) > 0) {
+        if (wizardNeedsDialog(wz, 'install')) {
           toast.info('该应用安装需要填写向导参数，请在详情页继续');
           onNeedDetail?.(app);
           return;
@@ -122,6 +125,14 @@ export function useAppMoreMenu(opts: Opts): { items: MoreMenuItem[]; dangerItems
       label: !fpkChecked ? '检查本地缓存…' : fpkBusy ? '处理中…' : cachedFpk ? (canUpdate ? '安装本地包' : '安装') : '下载',
       disabled: fpkBusy || !fpkChecked,
       onClick: () => { if (fpkBusy || !fpkChecked) return; if (cachedFpk) installCachedFpk(); else startFpkDownload(); },
+    });
+  }
+
+  // 0.6.671（用户令）：列表卡的「⋯ 更多」补上「分享」——此前只有详情页菜单里有
+  if (onShare) {
+    items.push({
+      key: 'share', icon: <Share2 className="h-3.5 w-3.5" />, label: '分享',
+      onClick: () => onShare(app),
     });
   }
 

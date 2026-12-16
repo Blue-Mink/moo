@@ -12,7 +12,13 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import type { AppWizard, WizardItem, WizardParam, WizardStep } from '@/api/client';
+import { wizardShowsUserAccess } from '@/lib/wizardScope';
+import { WizardPathPicker } from '@/components/WizardPathPicker';
 import DOMPurify from 'dompurify';
+
+export interface WizardConfirmOptions {
+  allowUserAuthorizationPaths?: boolean;
+}
 
 interface WizardDialogProps {
   /** App display name, for the title. */
@@ -20,7 +26,7 @@ interface WizardDialogProps {
   wizard: AppWizard | null;
   loading: boolean;
   onCancel: () => void;
-  onConfirm: (params: WizardParam[]) => void;
+  onConfirm: (params: WizardParam[], options?: WizardConfirmOptions) => void;
   /** 0.6.5xx：升级确认复用同一弹窗（标题「升级 X」、末页按钮「开始升级」）。 */
   mode?: 'install' | 'update';
   /** 升级时平台缺的必填项标签（展示在标题下，让人知道为什么要填）。 */
@@ -58,6 +64,18 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
   const [values, setValues] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [page, setPage] = useState(0);
+  const [filePicker, setFilePicker] = useState<{
+    field: string;
+    mode: 'dir' | 'file';
+    accept?: string;
+  } | null>(null);
+  const showUserAccess = wizardShowsUserAccess(wizard, mode);
+  const [allowUserPaths, setAllowUserPaths] = useState(true);
+
+  // 切换向导或模式时重置授权开关为默认开启。
+  useEffect(() => {
+    setAllowUserPaths(true);
+  }, [wizard, mode]);
 
   // Seed defaults the app declares; reset paging when the wizard changes.
   useEffect(() => {
@@ -84,8 +102,24 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
         return rule.message || `至少 ${rule.min} 位`;
       }
     }
+    if (item.type === 'file' && v.trim() !== '') {
+      const p = v.trim();
+      const segs = p.split('/');
+      const first = segs[2] ?? '';
+      const ok =
+        /^\/vol[1-9][0-9]*\/.+/.test(p) &&
+        !segs.includes('..') &&
+        first !== 'docker' &&
+        !first.startsWith('_') &&
+        !first.startsWith('.') &&
+        !(first.startsWith('@app') && first !== '@appshare');
+      if (!ok) return item.directory === false ? '请选择文件' : '请选择文件夹';
+    }
     return null;
   };
+
+  const isRequiredItem = (item: WizardItem) =>
+    (item.rules ?? []).some((rule) => rule.required);
 
   const fieldItemsOf = (idx: number): WizardItem[] =>
     (steps[idx]?.items ?? []).filter((it) => it.field && it.type !== 'tips');
@@ -118,8 +152,10 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
   const next = () => {
     markTouched(page);
     if (!pageValid(page)) return;
-    if (isLast) onConfirm(allParams());
-    else setPage(page + 1);
+    if (isLast) {
+      if (showUserAccess) onConfirm(allParams(), { allowUserAuthorizationPaths: allowUserPaths });
+      else onConfirm(allParams());
+    } else setPage(page + 1);
   };
 
   const prev = () => {
@@ -127,6 +163,7 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
   };
 
   return (
+    <>
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       {/* 移动端宽度对齐详情页卡片（100vw-24px，与详情卡内卡 px-3 同宽） */}
       <DialogContent className="rounded-[18px] max-w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[calc(100dvh-2rem)] flex flex-col border-border/20 shadow-appstore bg-card">
@@ -146,7 +183,9 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
             <p className="text-xs text-muted-foreground leading-relaxed">
               {missing && missing.length
                 ? `新版本需要先确认：${missing.join('、')}`
-                : '新版本需要先确认安装设置，确认后开始升级。'}
+                : steps.length === 0
+                  ? '新版本需要确认权限设置，确认后开始升级。'
+                  : '新版本需要先确认安装设置，确认后开始升级。'}
             </p>
           )}
         </DialogHeader>
@@ -212,6 +251,16 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
               // 渲染为真开关（此前掉级为文本框，用户要手输 true/false）；取值契约 "true"/"false"
               const isSwitch = item.type === 'switch';
               const switchOn = (values[item.field as string] ?? '') === 'true';
+              const isFile = item.type === 'file';
+              const fileDirMode = item.directory !== false;
+              const fileVal = values[item.field as string] ?? '';
+              const fileRequired = isRequiredItem(item);
+              const openFilePicker = () =>
+                setFilePicker({
+                  field: item.field as string,
+                  mode: fileDirMode ? 'dir' : 'file',
+                  accept: item.accept,
+                });
               return (
                 <div key={item.field} className="space-y-1.5">
                   <label className="flex items-center justify-between gap-2 text-sm font-medium leading-none">
@@ -224,7 +273,47 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
                       </span>
                     ) : null}
                   </label>
-                  {isChoice ? (
+                  {isFile ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        readOnly
+                        value={fileVal}
+                        placeholder={fileDirMode ? '请选择文件夹' : '请选择文件'}
+                        onClick={openFilePicker}
+                        className="min-w-0 flex-1 cursor-pointer"
+                        data-testid={`wizard-file-value-${item.field}`}
+                        aria-invalid={err ? true : undefined}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={openFilePicker}
+                      >
+                        {fileDirMode ? '选择文件夹' : '选择文件'}
+                      </Button>
+                      {!fileRequired && fileVal ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="shrink-0"
+                          onClick={() => {
+                            setValues((v) => ({ ...v, [item.field as string]: '' }));
+                            setTouched((t) => {
+                              if (!t[item.field as string]) return t;
+                              const next = { ...t };
+                              delete next[item.field as string];
+                              return next;
+                            });
+                          }}
+                        >
+                          清空
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : isChoice ? (
                     <div className="space-y-1" role="radiogroup" aria-label={item.label ?? item.field}>
                       {opts!.map((o) => {
                         const ov = String(o.value);
@@ -314,6 +403,31 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
                 </div>
               );
             })}
+            {showUserAccess && (
+              <div
+                className="space-y-1.5 rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5"
+                data-testid="wizard-user-access-scope"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="wizard-allow-user-auth-paths"
+                    className="cursor-pointer text-sm font-medium leading-snug"
+                  >
+                    允许普通用户授权应用访问其文件和文件夹
+                  </label>
+                  <Switch
+                    id="wizard-allow-user-auth-paths"
+                    data-testid="wizard-allow-user-auth-paths-switch"
+                    checked={allowUserPaths}
+                    onCheckedChange={setAllowUserPaths}
+                    disabled={loading}
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  开启后，普通用户可将自己的文件和文件夹授权给应用访问；关闭后仅管理员可授权。
+                </p>
+              </div>
+            )}
           </div>
         )}
 
@@ -338,6 +452,28 @@ const WizardDialog: React.FC<WizardDialogProps> = ({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {filePicker ? (
+      <WizardPathPicker
+        open
+        initialPath={
+          (values[filePicker.field] ?? '').startsWith('/') ? values[filePicker.field] : '/'
+        }
+        mode={filePicker.mode}
+        accept={filePicker.accept}
+        onSelect={(path) => {
+          setValues((v) => ({ ...v, [filePicker.field]: path }));
+          setTouched((t) => {
+            if (!t[filePicker.field]) return t;
+            const next = { ...t };
+            delete next[filePicker.field];
+            return next;
+          });
+          setFilePicker(null);
+        }}
+        onClose={() => setFilePicker(null)}
+      />
+    ) : null}
+    </>
   );
 };
 

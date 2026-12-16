@@ -8,6 +8,7 @@ import { apiFetch, availableVersionLabel, installedVersionLabel, hasActiveUpdate
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { isNoticeLayerInteract } from '@/lib/noticeOutside';
+import { wizardNeedsDialog } from '@/lib/wizardScope';
 import { clampPan, shouldDismissZoomedPan, zoomClampScale, zoomPanBounds } from '@/lib/lightboxZoom';
 import { useIsDesktop, useMobileDesktopSim } from '@/lib/hooks';
 import {
@@ -757,13 +758,13 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
   }, [app, refreshLocalFpk]);
   // 点击「已下载」→ 直接安装缓存 FPK（SSE 进度；必填无默认值的字段弹向导，
   // 与 FpkDownloads 组件同一探测/回落模式）
-  const runLocalInstall = (name: string, wizard?: WizardParam[]) => {
+  const runLocalInstall = (name: string, wizard?: WizardParam[], allowUserAuthorizationPaths?: boolean) => {
     setLocalInstalling(true);
     setLocalInstallMsg('准备安装...');
     installFpkDownload(name, (ev) => {
       if (ev.step === 'error' || ev.error) return;
       if (ev.message) setLocalInstallMsg(ev.message);
-    }, wizard).promise
+    }, wizard, allowUserAuthorizationPaths).promise
       .then(() => {
         toast.success(`已安装 ${name}`);
         // 文件保留在缓存 → localFpkName 不变（仍是「已下载」）；宿主刷新目录/计数
@@ -784,7 +785,7 @@ const AppDetailDialog: React.FC<AppDetailDialogProps> = ({ app: propApp, open, o
     setLocalInstallMsg('加载安装向导...');
     fetchFpkDownloadWizard(name)
       .then((wz) => {
-        if (wz.has_wizard && (wz.content?.length ?? 0) > 0) {
+        if (wizardNeedsDialog(wz, 'install')) {
           setLocalWizardDef(wz);
           setLocalInstalling(false);
           setLocalInstallMsg('');
@@ -2258,10 +2259,10 @@ mdsSim && "mds-sim")}>
             wizard={localWizardDef}
             loading={false}
             onCancel={() => setLocalWizardDef(null)}
-            onConfirm={(params) => {
+            onConfirm={(params, opts) => {
               const name = localFpkName;
               setLocalWizardDef(null);
-              runLocalInstall(name, params);
+              runLocalInstall(name, params, opts?.allowUserAuthorizationPaths);
             }}
           />
         )}

@@ -2,11 +2,12 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AppInfo, AppOperation } from '../api/client';
 import {
   appRoleBadges, appRoleLabel, descriptionPlainText, appWebUrl,
-  availableVersionLabel, installedVersionLabel, appDownloadLabel,
+  availableVersionLabel, installedVersionLabel, appDownloadNumberLabel,
   hasActiveUpdate,
   downloadFpk, fetchFpkDownloadWizard, installFpkDownload,
 } from '../api/client';
 import { toast } from 'sonner';
+import { wizardNeedsDialog } from '@/lib/wizardScope';
 import { META_PILL } from './AppDetailDialog';
 import AppIcon from './AppIcon';
 import { installedStateLabel } from '@/lib/appRunState';
@@ -18,10 +19,9 @@ import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { cn } from '@/lib/utils';
 import { useCoarsePointer } from '@/lib/hooks';
-import { categoryLabel } from '@/lib/categories';
 import {
   Ban, Bell, BellOff, Download, Globe, Loader2, Package,
-  Play, RefreshCw, Square, Star, Tag, Trash2, User, X,
+  Play, RefreshCw, Share2, Square, Star, Trash2, User, X,
 } from 'lucide-react';
 import MoreMenuButton, { type MoreMenuItem } from './MoreMenu';
 // 0.6.342：已停止 → 置灰「启动」按钮（与行列表/网格同一口径）
@@ -65,6 +65,8 @@ interface WebAppDetailCardProps {
   onUnignoreUpdate?: (app: AppInfo) => void;
   /** 0.6.362：卡面装了本地缓存 FPK 之后，通知宿主刷新目录与缓存计数 */
   onInstallDone?: () => void;
+  /** 0.6.671（用户令）：卡面「⋯ 更多」也提供分享（与详情页同一入口） */
+  onShare?: (app: AppInfo) => void;
 }
 
 const STATUS_DOT: Record<string, string> = {
@@ -92,15 +94,19 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
   isFavorite, onToggleFavorite,
   clickMode = 'double',
   onControl, controlling,
-  onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone,
+  onUninstall, onIgnoreUpdate, onUnignoreUpdate, onInstallDone, onShare,
 }) => {
   const isInstalled = app.installed;
+  const stateLabel = installedStateLabel(app);
   // P1-4：命中远端下架清单 → 灰卡 + 角标 + 原因浮层；安装/更新入口一律不渲染
   const hit = isDelisted(app);
   /* 0.6.363（用户定稿）：主操作与「→ v新版本」都只认「有效更新」（未忽略）——
      已忽略的应用回落成「打开/启动」，与 ⋯ 里的「取消忽略更新」口径一致。 */
   const canUpdate = hasActiveUpdate(app) && !hit;
-  const downloadLabel = hit ? '' : appDownloadLabel(app);
+  const downloadLabel = hit ? '' : appDownloadNumberLabel(app);
+  // 0.6.673：官方源列表条目常无 description（详情才补），卡片显示轻量占位，
+  // 避免 180px 等高卡底部留出大片空白（不是缺数据也像坏版）。
+  const descPlain = descriptionPlainText(app.description || '');
 
   // 0.6.287 动态整行截断：简介区实际高度 ÷ 行高 = 可完整显示的行数（clamp 值）。
   // 徽章换行、下载进度条出现等任何挤压简介区的情况都会在重排后重新量。
@@ -200,7 +206,7 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
     setFpkBusy(true);
     fetchFpkDownloadWizard(name)
       .then((wz) => {
-        if (wz.has_wizard && (wz.content?.length ?? 0) > 0) {
+        if (wizardNeedsDialog(wz, 'install')) {
           toast.info('该应用安装需要填写向导参数，请在详情页继续');
           onDetail?.(app);
           return;
@@ -274,6 +280,15 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
       onClick: () => (cachedFpk ? installCachedFpk() : startFpkDownload()),
     });
   }
+  // 0.6.671（用户令）：卡面「⋯ 更多」与详情页同款补「分享」
+  if (onShare) {
+    moreItems.push({
+      key: 'share',
+      icon: <Share2 className="h-3.5 w-3.5" />,
+      label: '分享',
+      onClick: () => onShare(app),
+    });
+  }
   if (isInstalled && onUninstall) {
     moreDangerItems.push({
       key: 'uninstall',
@@ -305,21 +320,27 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
           {DELIST_BADGE}
         </span>
       )}
-      {/* 头部行：图标 + 收藏星 + 名称列（名/appname/版本·下载） + 右侧竖排动作列
-          （主操作胶囊在上、⋯ 在下，各自独立占位 → 简介与徽章永远不会压到按钮上） */}
-      <div className="flex-none flex items-start gap-2.5 px-3 pt-3">
-        <AppIcon app={app} className={cn('w-10 h-10 rounded-[10px] shrink-0', hit && 'grayscale opacity-55')} />
-        {onToggleFavorite && (
-          <button
-            onClick={() => onToggleFavorite(app)}
-            className="shrink-0 p-1 rounded-full transition-colors focus:outline-none focus-visible:outline-none text-muted-foreground/50 hover:text-amber-500"
-            title={isFavorite ? '取消收藏' : '收藏'}
-            aria-label={isFavorite ? `取消收藏 ${app.display_name}` : `收藏 ${app.display_name}`}
-            aria-pressed={isFavorite}
+      {/* 头部行：图标+状态列 + 名称列（名 / appname+收藏星 / 版本·下载数字） + 右侧竖排动作列
+          （0.6.672 空间重排：徽章满宽；0.6.677 下载量只显示数字、不拼说明文案；
+           0.6.679 用户令：状态回到图标列（图标下），收藏星标回到 appname 后并留足间距，
+           分类徽章撤下、头部/徽章/简介留白重调。卡片仍 h-180） */}
+      <div data-card-header className="flex-none flex items-start gap-3 px-3 pt-2.5">
+        <div data-card-icon-status className="w-10 shrink-0 flex flex-col items-center gap-1">
+          <AppIcon app={app} className={cn('w-10 h-10 rounded-[10px] shrink-0', hit && 'grayscale opacity-55')} />
+          <span
+            data-card-status
+            className={cn(
+              'inline-flex items-center justify-center gap-1 whitespace-nowrap text-[10px] leading-3 text-muted-foreground',
+              !isInstalled && 'text-muted-foreground/60',
+              hit && 'opacity-70',
+            )}
           >
-            <Star className={cn('h-[18px] w-[18px]', isFavorite && 'fill-amber-400 text-amber-500')} />
-          </button>
-        )}
+            {isInstalled && (
+              <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', STATUS_DOT[app.status] || 'bg-muted-foreground/50')} />
+            )}
+            {stateLabel}
+          </span>
+        </div>
         <div className="flex-1 min-w-0">
           <div className={cn('min-w-0', hit && 'opacity-70')}>
             {/* 0.6.361（用户定稿）：「不要缩略掉左边的应用名称」——主操作与 ⋯ 改成竖排后
@@ -333,11 +354,38 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
             {/* 0.6.290（用户定稿）：「有更新」徽章撤下（同移动行列表由），名字优先完整显示，
                 更新信息=版本行 v旧→v新 + 右侧「更新」胶囊 */}
           </div>
-          {app.appname && (
-            <div className="text-[11px] text-muted-foreground/80 truncate" title={app.appname}>{app.appname}</div>
+          {(app.appname || onToggleFavorite) && (
+            <div data-card-appname-row className="mt-0.5 flex min-w-0 items-center gap-3">
+              {app.appname && (
+                <div
+                  data-testid="card-appname"
+                  className="min-w-0 truncate text-[11px] leading-[14px] text-muted-foreground/80"
+                  title={app.appname}
+                >
+                  {app.appname}
+                </div>
+              )}
+              {/* 0.6.679（用户令）：收藏星标回到 appname 后；gap-3(12px) + 16px 星形在 28px
+                  按钮内留 6px → 星形距名称约 18px，不贴脸；-my-1 不撑高名称行。长名先截断、星标始终可点。 */}
+              {onToggleFavorite && (
+                <button
+                  data-testid="card-favorite"
+                  onClick={(e) => { e.stopPropagation(); onToggleFavorite(app); }}
+                  className={cn(
+                    'relative -my-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors focus:outline-none focus-visible:outline-none',
+                    isFavorite ? 'text-amber-500' : 'text-muted-foreground/60 hover:text-amber-500',
+                  )}
+                  title={isFavorite ? '取消收藏' : '收藏'}
+                  aria-label={isFavorite ? `取消收藏 ${app.display_name}` : `收藏 ${app.display_name}`}
+                  aria-pressed={isFavorite}
+                >
+                  <Star className={cn('h-4 w-4', isFavorite && 'fill-amber-400 text-amber-500')} />
+                </button>
+              )}
+            </div>
           )}
-          {/* 版本 · 下载量（旧版卡片同款信息） */}
-          <div className="flex items-center flex-wrap gap-x-1.5 text-[11px] text-muted-foreground tabular-nums min-w-0">
+          {/* 版本 · 下载量（0.6.677：下载量只拼数字；0.6.679 行距/列距放宽） */}
+          <div data-card-meta-row className="mt-1 flex items-center flex-wrap gap-x-2 text-[11px] leading-[14px] text-muted-foreground tabular-nums min-w-0">
             <span className="shrink-0">{isInstalled ? `v${installedVersionLabel(app) || '-'}` : (app.latest_version ? `v${app.latest_version}` : '-')}</span>
             {canUpdate && (
               <>
@@ -348,7 +396,7 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
             {downloadLabel && (
               <>
                 <span className="text-muted-foreground/30">·</span>
-                <span className="inline-flex items-center gap-0.5 min-w-0 truncate"><Download className="h-3 w-3 shrink-0" />{downloadLabel}</span>
+                <span className="inline-flex items-center gap-1 min-w-0 truncate"><Download className="h-3 w-3 shrink-0" />{downloadLabel}</span>
               </>
             )}
           </div>
@@ -433,22 +481,10 @@ const WebAppDetailCard: React.FC<WebAppDetailCardProps> = ({
         )}
         </div>
       </div>
-      {/* 徽章行（状态在图标正下方 + 源/作者/发布/分类/已忽略；放不下自动换行，
-          固定卡高下由简介区吸收行数差） */}
-      <div className="mt-2 flex-none flex items-stretch gap-2 px-3">
-        <div className="w-10 shrink-0 flex items-center justify-center">
-          {isInstalled ? (
-            <div className="flex items-center gap-1 whitespace-nowrap text-[11px] text-muted-foreground">
-              <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', STATUS_DOT[app.status] || 'bg-muted-foreground/50')} />
-              {/* 0.6.348：文案统一走 appRunState（此前本地字典与移动端漂移，
-                  同一应用桌面「运行中」/手机「已安装」） */}
-              {installedStateLabel(app)}
-            </div>
-          ) : (
-            <span className="text-[11px] text-muted-foreground/60">未安装</span>
-          )}
-        </div>
-        <div className="flex-1 min-w-0 flex items-center gap-1.5 flex-wrap">
+      {/* 徽章行（0.6.672：状态在头部图标列，徽章用满卡宽 290px/334px，最多两行；
+          0.6.679 用户令：分类徽章不在应用列表卡显示，省掉一枚占位；行距/间距放宽） */}
+      <div data-card-badges className="mt-2 flex-none px-3">
+        <div className="min-w-0 flex items-center gap-x-2 gap-y-1.5 flex-wrap">
           {(() => {
             const groups = appRoleBadges(app);
             const onPick = onSourceFilter || onAuthorFilter || onDistributorFilter;
@@ -469,11 +505,6 @@ const pill = (active: boolean) => cn(META_PILL, 'shrink-0', active && 'bg-primar
                   </button>
                 );
               })}
-              {app.category && (
-                <span className={cn(META_PILL, 'pointer-events-none shrink-0')} title={`分类：${categoryLabel(app.category)}`}>
-                  <Tag className="h-3 w-3 mt-px shrink-0" /><span className="min-w-0 break-words">{categoryLabel(app.category)}</span>
-                </span>
-              )}
               {app.update_ignored && !hit && (
                 <Badge variant="secondary" className="bg-muted text-muted-foreground border-0 font-medium px-1.5 h-5 text-[10px] rounded-full shrink-0 gap-0.5">
                   <BellOff className="h-2.5 w-2.5" />已忽略
@@ -487,17 +518,21 @@ const pill = (active: boolean) => cn(META_PILL, 'shrink-0', active && 'bg-primar
           都会压缩简介区，固定 line-clamp-3 时容器在半个字上硬切（用户实报「最底部
           文字只显示一半」）。改为实测简介区高度 → 能完整放下几行就 clamp 几行，
           任何信息量下永远按整行截断（省略号由 clamp 自带）。 */}
-      <div ref={descBoxRef} className="min-h-0 flex-1 overflow-hidden px-3 pt-2 pb-3">
+      <div data-card-desc ref={descBoxRef} className="min-h-0 flex-1 overflow-hidden px-3 py-1.5">
         {hit ? (
           <div data-testid="delist-reason" className="space-y-0.5">
             <div className="text-[13px] font-semibold text-destructive/90">{delistReasonShort(app.blacklist_reason)}</div>
             <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">{delistNotice(app)}</p>
           </div>
-        ) : app.description && (
+        ) : descPlain ? (
           // 0.6.319e（用户定稿）：16px 太大影响整体风格，回 14px 常规 + foreground/70
-          <p ref={descTextRef} style={{ WebkitLineClamp: descLines, display: descLines === 0 ? 'none' : undefined }} className="text-sm text-foreground/70 line-clamp-3 leading-relaxed" title={descriptionPlainText(app.description)}>
-            {descriptionPlainText(app.description)}
+          <p ref={descTextRef} style={{ WebkitLineClamp: descLines, display: descLines === 0 ? 'none' : undefined }} className="text-sm text-foreground/70 line-clamp-3 leading-[20px]" title={descPlain}>
+            {descPlain}
           </p>
+        ) : (
+          <div data-card-desc-empty className="flex h-full items-center text-sm text-muted-foreground/45">
+            暂无简介，点击查看详情
+          </div>
         )}
       </div>
       {/* 0.6.285：卡面动作只剩头部 GET 位（安装/打开）。进行中的操作仍显示

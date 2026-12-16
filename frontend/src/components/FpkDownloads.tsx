@@ -5,6 +5,7 @@ import { Button } from './ui/button';
 import WizardDialog from './WizardDialog';
 import { cn } from '../lib/utils';
 import { filterFpkDownloads } from '../lib/fpkFilter';
+import { wizardNeedsDialog } from '@/lib/wizardScope';
 import {
   fetchFpkDownloads,
   deleteFpkDownload,
@@ -354,14 +355,14 @@ const FpkDownloads: React.FC<FpkDownloadsProps> = ({
     }
   };
   // 直接安装已下载的 FPK（走 SSE 进度；文件保留在缓存中）
-  const runFpkInstall = (name: string, wizard?: WizardParam[]) => {
+  const runFpkInstall = (name: string, wizard?: WizardParam[], allowUserAuthorizationPaths?: boolean) => {
     if (fpkInstalling) return;
     setFpkInstalling(name);
     setFpkInstallMsg('准备安装...');
     installFpkDownload(name, (ev) => {
       if (ev.step === 'error' || ev.error) return;
       if (ev.message) setFpkInstallMsg(ev.message);
-    }, wizard).promise
+    }, wizard, allowUserAuthorizationPaths).promise
       .then(() => {
         toast.success(`已安装 ${name}`);
         onCatalogChangedRef.current?.();
@@ -385,7 +386,7 @@ const FpkDownloads: React.FC<FpkDownloadsProps> = ({
     setFpkInstallMsg('加载安装向导...');
     fetchFpkDownloadWizard(name)
       .then((wz) => {
-        if (wz.has_wizard && (wz.content?.length ?? 0) > 0) {
+        if (wizardNeedsDialog(wz, 'install')) {
           setFpkWizardDef(wz);
           setFpkWizardName(name);
           setFpkWizardTitle(fpkAppLabel(file));
@@ -734,12 +735,12 @@ const FpkDownloads: React.FC<FpkDownloadsProps> = ({
             setFpkWizardDef(null);
             setFpkWizardTitle(null);
           }}
-          onConfirm={(params) => {
+          onConfirm={(params, opts) => {
             const name = fpkWizardName;
             setFpkWizardName(null);
             setFpkWizardDef(null);
             setFpkWizardTitle(null);
-            runFpkInstall(name, params);
+            runFpkInstall(name, params, opts?.allowUserAuthorizationPaths);
           }}
         />
       )}

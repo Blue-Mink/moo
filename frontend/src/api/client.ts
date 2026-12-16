@@ -241,6 +241,21 @@ export const appDownloadLabel = (app: AppInfo): string | null => {
   return null;
 };
 
+/** 0.6.675（用户令）：移动端标准模式版本/下载量行只要数字，不拼说明文案。
+ *  数值回退顺序与 appDownloadLabel 一致（累计 → 当前版本 → 本机安装）。 */
+export const appDownloadNumberLabel = (app: AppInfo): string | null => {
+  if (app.download_count != null && app.download_count > 0) {
+    return formatCount(app.download_count);
+  }
+  if (app.download_current != null && app.download_current > 0) {
+    return formatCount(app.download_current);
+  }
+  if (app.local_installs != null && app.local_installs > 0) {
+    return formatCount(app.local_installs);
+  }
+  return null;
+};
+
 export const availableVersionLabel = (app: AppInfo): string =>
   app.available_version || app.latest_version;
 
@@ -976,7 +991,13 @@ export interface AppWizard {
   content?: WizardStep[];
   install_volume_id?: number;
   error?: string;
+  /** 0.6.681：官方应用中心声明的授权范围（snake_case）。 */
+  api_scope?: string[];
+  /** 升级前（已安装版本）声明的授权范围，用于判断是否新增用户授权。 */
+  old_api_scope?: string[];
 }
+
+export { USER_ACCESS_SCOPE, wizardNeedsDialog, wizardShowsUserAccess } from '../lib/wizardScope';
 
 export interface WizardStep {
   stepTitle?: string;
@@ -992,6 +1013,10 @@ export interface WizardItem {
   /** fnOS radio/select 字段的选项（0.6.321：渲染为可选项+默认预选，不再掉级为文本框）。 */
   options?: { label?: string; value: string }[];
   rules?: { required?: boolean; message?: string; min?: number }[];
+  /** 0.6.680：fnOS `type:"file"` 字段：directory:true 选文件夹，false 选已有文件。 */
+  directory?: boolean;
+  /** 0.6.680：file 字段可选文件扩展名/后缀（逗号分隔，仅 directory:false 时生效）。 */
+  accept?: string;
 }
 
 export const fetchWizard = async (key: string): Promise<AppWizard> => {
@@ -1006,10 +1031,13 @@ export interface PanelInstallParams {
   deps?: { appName: string; action: 'install' | 'skip' }[];
 }
 
-export const installApp = (key: string, onEvent: SSECallback, wizard?: WizardParam[], panel?: PanelInstallParams): SSEHandle => {
+export const installApp = (key: string, onEvent: SSECallback, wizard?: WizardParam[], panel?: PanelInstallParams, allowUserAuthorizationPaths?: boolean): SSEHandle => {
   const params = new URLSearchParams();
   if (wizard && wizard.length) params.set('wizard', JSON.stringify(wizard));
   if (panel) params.set('panel', JSON.stringify(panel));
+  if (typeof allowUserAuthorizationPaths === 'boolean') {
+    params.set('allow_user_authorization_paths', allowUserAuthorizationPaths ? 'true' : 'false');
+  }
   const qs = params.toString() ? `?${params.toString()}` : '';
   return streamSSE(apiUrl(`/api/apps/${encodeURIComponent(key)}/install${qs}`), onEvent, { kind: 'install', target: key });
 };
@@ -1139,10 +1167,14 @@ export const updateApp = (
   // stopDeps：用户已在「依赖占用」弹窗确认「停用并重试」。停用与恢复都由
   // 后端在同一个升级操作里完成（关浏览器也会恢复），前端不再自己停应用。
   stopDeps?: boolean,
+  allowUserAuthorizationPaths?: boolean,
 ): SSEHandle => {
   const params = new URLSearchParams();
   if (wizard && wizard.length) params.set('wizard', JSON.stringify(wizard));
   if (stopDeps) params.set('stop_deps', '1');
+  if (typeof allowUserAuthorizationPaths === 'boolean') {
+    params.set('allow_user_authorization_paths', allowUserAuthorizationPaths ? 'true' : 'false');
+  }
   const qs = params.toString() ? `?${params.toString()}` : '';
   return streamSSE(apiUrl(`/api/apps/${encodeURIComponent(key)}/update${qs}`), onEvent, { kind: 'update', target: key });
 };
@@ -1820,8 +1852,13 @@ export const uploadFpkDownload = async (file: File): Promise<{ name: string; siz
 };
 
 /** 直接安装已下载的 FPK 缓存（SSE 进度流；不重新下载，文件保留在缓存中）。 */
-export const installFpkDownload = (name: string, onEvent: SSECallback, wizard?: WizardParam[]): SSEHandle => {
-  const qs = wizard?.length ? `?wizard=${encodeURIComponent(JSON.stringify(wizard))}` : '';
+export const installFpkDownload = (name: string, onEvent: SSECallback, wizard?: WizardParam[], allowUserAuthorizationPaths?: boolean): SSEHandle => {
+  const params = new URLSearchParams();
+  if (wizard && wizard.length) params.set('wizard', JSON.stringify(wizard));
+  if (typeof allowUserAuthorizationPaths === 'boolean') {
+    params.set('allow_user_authorization_paths', allowUserAuthorizationPaths ? 'true' : 'false');
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
   return streamSSE(apiUrl(`/api/fpk-downloads/${encodeURIComponent(name)}/install${qs}`), onEvent);
 };
 
@@ -2468,6 +2505,49 @@ export const browseDownloadDirs = async (path: string): Promise<{
   const response = await apiFetch(apiUrl(`/api/settings/download-dirs/browse?path=${encodeURIComponent(path)}`));
   if (!response.ok) {
     throw new Error(await extractError(response, `读取目录失败: ${response.statusText}`));
+  }
+  return response.json();
+};
+
+/** 0.6.680：安装向导 file 字段的安全只读路径浏览（管理员）。 */
+export interface FsBrowseEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+}
+
+export interface FsBrowseResult {
+  path: string;
+  parent: string;
+  mode: 'dir' | 'file';
+  entries: FsBrowseEntry[];
+}
+
+export const browseFsPaths = async (
+  path: string,
+  mode: 'dir' | 'file' = 'dir',
+  accept?: string,
+): Promise<FsBrowseResult> => {
+  const params = new URLSearchParams();
+  params.set('path', path);
+  params.set('mode', mode);
+  if (accept) params.set('accept', accept);
+  const response = await apiFetch(apiUrl(`/api/fs/browse?${params.toString()}`));
+  if (!response.ok) {
+    throw new Error(await extractError(response, `读取目录失败: ${response.statusText}`));
+  }
+  return response.json();
+};
+
+/** 0.6.681：在指定目录下新建文件夹（安装向导路径选择器用）。 */
+export const mkdirFsPath = async (parent: string, name: string): Promise<{ path: string }> => {
+  const response = await apiFetch(apiUrl('/api/fs/mkdir'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parent, name }),
+  });
+  if (!response.ok) {
+    throw new Error(await extractError(response, `新建文件夹失败: ${response.statusText}`));
   }
   return response.json();
 };

@@ -32,6 +32,7 @@ import (
 	"moo/internal/netx"
 	"moo/internal/operation"
 	"moo/internal/panel"
+	"moo/internal/pipeline"
 	"moo/internal/platform"
 	"moo/internal/source"
 	"moo/internal/task"
@@ -191,26 +192,26 @@ func (s *Server) appWizard(w http.ResponseWriter, r *http.Request) {
 	// 远端下架黑名单（2026-11-22）：向导是把安装包**完整下载**到缓存目录的
 	// 一步，必须与下载/安装同口径拦截（否则「先暂存再装」绕过动作闸）。
 	if s.isBlacklisted(a.Name, srcName, a.Sha256) {
-		writeJSON(w, map[string]any{"appname": a.Name, "has_wizard": false, "error": s.blacklistBlockMessage(a.Name, srcName, a.Sha256)})
+		writeJSON(w, addScopeFields(map[string]any{"appname": a.Name, "has_wizard": false, "error": s.blacklistBlockMessage(a.Name, srcName, a.Sha256)}, nil, nil))
 		return
 	}
 	staged, err := s.Pipe.StageOnly(r.Context(), srcName, a.Name, nil)
 	if err != nil {
-		writeJSON(w, map[string]any{"appname": a.Name, "has_wizard": false, "error": err.Error()})
+		writeJSON(w, addScopeFields(map[string]any{"appname": a.Name, "has_wizard": false, "error": err.Error()}, nil, nil))
 		return
 	}
 	wz, err := platform.FetchWizard(r.Context(), staged)
 	if err != nil {
-		writeJSON(w, map[string]any{"appname": a.Name, "has_wizard": false, "error": err.Error()})
+		writeJSON(w, addScopeFields(map[string]any{"appname": a.Name, "has_wizard": false, "error": err.Error()}, nil, nil))
 		return
 	}
-	writeJSON(w, map[string]any{
+	writeJSON(w, addScopeFields(map[string]any{
 		"appname":           a.Name,
 		"version":           staged.Version,
 		"has_wizard":        wz.HasWizard,
 		"content":           wz.Content,
 		"install_volume_id": wz.InstallVolumeID,
-	})
+	}, wz.APIScope, wz.OldAPIScope))
 }
 
 // appInstallSSE POST /api/apps/{key}/install?wizard=[{key,value}]&panel={volumeID}。
@@ -233,10 +234,17 @@ func (s *Server) appInstallSSE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("wizard 参数解析失败: "+werr.Error()))
 		return
 	}
+	allow, aerr := parseAllowUserAuthorizationPaths(r)
+	if aerr != nil {
+		writeErr(w, http.StatusBadRequest, aerr)
+		return
+	}
 	params := platformWizardParams(wparams)
 	f := sseStart(w)
 	s.sseRunOp(r, w, f, "install", a.Name, func(ctx context.Context, progress func(string, float64)) error {
-		return s.Pipe.InstallWithParams(ctx, srcName, a.Name, params, progress)
+		return s.Pipe.InstallWithOptions(ctx, srcName, a.Name, pipeline.InstallOptions{
+			Params: params, UserAccess: allow,
+		}, progress)
 	})
 }
 
@@ -334,12 +342,44 @@ func parseWizardQuery(r *http.Request) ([]panel.WizardParam, error) {
 	return params, nil
 }
 
+// parseAllowUserAuthorizationPaths 解析 ?allow_user_authorization_paths=true|false。
+// 缺省返回 (nil, nil) = 调用方未给出 trim.file.userAccess 决策（不代授权）；
+// 非法值必须显式报错（SSE 路径在启动流之前返回 HTTP 400）。
+func parseAllowUserAuthorizationPaths(r *http.Request) (*bool, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("allow_user_authorization_paths"))
+	if raw == "" {
+		return nil, nil
+	}
+	switch strings.ToLower(raw) {
+	case "true":
+		v := true
+		return &v, nil
+	case "false":
+		v := false
+		return &v, nil
+	default:
+		return nil, fmt.Errorf("allow_user_authorization_paths 参数非法（只支持 true/false）: %q", raw)
+	}
+}
+
+// addScopeFields 为向导 JSON 响应拼上 api_scope / old_api_scope（空数组也给出）。
+func addScopeFields(m map[string]any, apiScope, oldAPIScope []string) map[string]any {
+	m["api_scope"] = platform.NormalizeScopes(apiScope)
+	m["old_api_scope"] = platform.NormalizeScopes(oldAPIScope)
+	return m
+}
+
 // panelInstallSSE 官方应用中心 cloud 安装/更新（SSE）。
 func (s *Server) panelInstallSSE(w http.ResponseWriter, r *http.Request, opName string) {
 	ai, _ := s.catalogByKey(r.PathValue("key"))
 	wparams, err := parseWizardQuery(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("wizard 参数解析失败: "+err.Error()))
+		return
+	}
+	allow, aerr := parseAllowUserAuthorizationPaths(r)
+	if aerr != nil {
+		writeErr(w, http.StatusBadRequest, aerr)
 		return
 	}
 	f := sseStart(w)
@@ -350,8 +390,12 @@ func (s *Server) panelInstallSSE(w http.ResponseWriter, r *http.Request, opName 
 	stopDeps := opName == "update" && r.URL.Query().Get("stop_deps") == "1"
 	s.sseRunOp(r, w, f, opName, ai.AppName, func(ctx context.Context, progress func(string, float64)) error {
 		err := s.withUpgradeDeps(ctx, ai.AppName, stopDeps, progress, func() error {
-			return s.runPanelInstall(ctx, ai.AppName, pparams, wparams, progress)
+			return s.runPanelInstall(ctx, ai.AppName, pparams, wparams, allow, progress)
 		})
+		if err == nil && s.InstalledMeta != nil {
+			// 官方通道换装后重新由 manifest 归属（版本策略也会作废旧事实，这里主动清）。
+			s.InstalledMeta.Forget(ai.AppName)
+		}
 		if err == nil && s.Attr != nil {
 			// 官方通道安装/升级成功：平台账本为准，清掉旧的 Moo 安装账本，
 			// 避免同版本换装后账本残留造成误归属（2026-12-11）。
@@ -383,6 +427,22 @@ func (s *Server) appUpdateSSE(w http.ResponseWriter, r *http.Request) {
 	}
 	srcName, a, err := s.resolveKey(r.PathValue("key"))
 	if err != nil {
+		// 0.6.667（FnDepot#30）：已装但不在任何启用源里的「裸卡片」——
+		// 旧行为直接透传 ErrNotFound「应用不存在: X」，与事实相反（应用装
+		// 着，只是没有源条目可用来更新）。给可执行提示，别再把用户引向
+		// 「应用不存在」的错方向。
+		bare := r.PathValue("key")
+		if i := strings.Index(bare, "@"); i > 0 {
+			bare = bare[:i]
+		}
+		if inst, ierr := platform.ListInstalled(r.Context()); ierr == nil {
+			for _, ia := range inst {
+				if strings.EqualFold(ia.AppName, bare) {
+					writeErr(w, http.StatusConflict, fmt.Errorf("应用 %s 已安装，但当前启用的应用源里没有它的条目，Moo 无法从源更新它；请到「飞牛应用中心」更新，或先添加包含该应用的源后刷新", ia.AppName))
+					return
+				}
+			}
+		}
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
@@ -431,12 +491,19 @@ func (s *Server) appUpdateSSE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("wizard 参数解析失败: "+werr.Error()))
 		return
 	}
+	allow, aerr := parseAllowUserAuthorizationPaths(r)
+	if aerr != nil {
+		writeErr(w, http.StatusBadRequest, aerr)
+		return
+	}
 	params := platformWizardParams(wparams)
 	f := sseStart(w)
 	stopDeps := r.URL.Query().Get("stop_deps") == "1"
 	s.sseRunOp(r, w, f, "update", a.Name, func(ctx context.Context, progress func(string, float64)) error {
 		return s.withUpgradeDeps(ctx, a.Name, stopDeps, progress, func() error {
-			return s.Pipe.InstallWithParams(ctx, srcName, a.Name, params, progress)
+			return s.Pipe.InstallWithOptions(ctx, srcName, a.Name, pipeline.InstallOptions{
+				Params: params, UserAccess: allow,
+			}, progress)
 		})
 	})
 }
@@ -455,7 +522,12 @@ func (s *Server) appUninstallSSE(w http.ResponseWriter, r *http.Request) {
 	}
 	f := sseStart(w)
 	s.sseRunOp(r, w, f, "uninstall", appName, func(ctx context.Context, progress func(string, float64)) error {
-		return s.Pipe.Uninstall(ctx, appName, del, progress)
+		err := s.Pipe.Uninstall(ctx, appName, del, progress)
+		if err == nil && s.InstalledMeta != nil {
+			// 卸载成功后清掉已装事实：换装来源不同时不能让旧 manifest 作者残留。
+			s.InstalledMeta.Forget(appName)
+		}
+		return err
 	})
 }
 

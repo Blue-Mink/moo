@@ -454,7 +454,8 @@ func (s *Server) buildCatalog(l string) []AppInfo {
 			upgVer[n] = ia.UpgradeInfo.Version
 		}
 	}
-	markInstalledCanonicalWith(out, upgVer, &canonicalPlatformCtx{installed: byName, ledger: s.Attr})
+	refreshInstalledFacts(s.InstalledMeta, byName)
+	markInstalledCanonicalWith(out, upgVer, &canonicalPlatformCtx{installed: byName, ledger: s.Attr, meta: s.InstalledMeta})
 
 	// 应用溯源（0.6.326）：派生 UpstreamSource/Repo/Version/URL（搬运上游判定）。
 	// 必须在 applyDedupPolicy 之前、且必须在这里——appsResponse 列表瘦身会
@@ -1284,8 +1285,30 @@ func markInstalledCanonicalWith(out []AppInfo, upgVer map[string]string, ctx *ca
 			}
 		}
 		reason := ""
+		cand := g.idxs
+		var ia platform.InstalledApp
+		seen := false
 		if ctx != nil {
-			ia, seen := ctx.installed[g.name]
+			ia, seen = ctx.installed[g.name]
+			// 0.6.669（2026-12-14 S4 实锤）：平台已声明「手动安装」且组内有
+			// 非官方卡 → 官方卡不参与已装代表候选。官方目录卡自身也带
+			// distributor（如 new-api 的官方条目 writer/author 同为 Blue-Mink），
+			// 版本命中或作者平票时会把已装代表留在官方卡上；平台既然记为
+			// manualInstall，就必然不是官方通道装的 → 宁可落到社区卡，不回官方。
+			if seen && ia.ManualInstall && !platformTracked(ia) && officialIdx >= 0 {
+				arch := localArch()
+				non := make([]int, 0, len(g.idxs)-1)
+				for _, j := range g.idxs {
+					if j != officialIdx && installableForArch(&out[j], arch) {
+						non = append(non, j)
+					}
+				}
+				if len(non) > 0 {
+					cand = non
+					pick = non[0]
+					officialIdx = -1
+				}
+			}
 			tracked := seen && platformTracked(ia)
 			switch {
 			case tracked:
@@ -1295,7 +1318,7 @@ func markInstalledCanonicalWith(out []AppInfo, upgVer map[string]string, ctx *ca
 			case officialIdx >= 0:
 				// 平台未登记但组内有官方卡：只有证据足够强才翻到真实来源卡
 				// （magpie 类），证据不唯一一律不动（宁可漏改不可错改）。
-				if j, r := evidenceCanonicalPick(out, g.idxs, g.name, out[g.idxs[0]].InstalledVersion, ctx.ledger); j >= 0 {
+				if j, r := evidenceCanonicalPick(out, cand, g.name, out[g.idxs[0]].InstalledVersion, ctx.ledger, ctx.meta); j >= 0 {
 					pick = j
 					reason = r
 				} else {
@@ -1303,13 +1326,19 @@ func markInstalledCanonicalWith(out []AppInfo, upgVer map[string]string, ctx *ca
 				}
 			}
 		}
+		// 证据缺失且平台标注 manualInstall：明确标记「不臆造来源」，同时留日志，
+		// 不再静默回退官方卡（2026-12-14，new-api 实锤）。
+		if reason == "" && out[pick].Source == OfficialSourceID && seen && ia.ManualInstall && ia.Version != "" {
+			reason = "no-evidence"
+			noteNoEvidence(g.name, ia.Version)
+		}
 		if out[pick].Source != OfficialSourceID && (reason == "" || reason == "ambiguous") {
 			picked := false
 			// ② 平台升级目标版本命中组内唯一条目 → 真实来源
 			// （平台只对登记的来源源报升级；命中即跳过 ③，
 			// 防止其他源恰好同版本误夺）
 			if uv := upgVer[g.name]; uv != "" {
-				for _, j := range g.idxs {
+				for _, j := range cand {
 					if out[j].LatestVersion == uv {
 						pick = j
 						picked = true
@@ -1320,10 +1349,36 @@ func markInstalledCanonicalWith(out []AppInfo, upgVer map[string]string, ctx *ca
 			// ③ 源版本与已装版本一致 → 最可能的包来源
 			if !picked {
 				iv := out[pick].InstalledVersion
-				for _, j := range g.idxs {
+				for _, j := range cand {
 					if iv != "" && out[j].LatestVersion == iv {
 						pick = j
+						picked = true
 						break
+					}
+				}
+			}
+			// ④ 0.6.670：源已领先已装版本（版本号对不上）→ 用已装 manifest 的
+			// 作者证据（distributor 优先，缺省 maintainer）选唯一同作者且不早于
+			// 已装版本的卡；找不到/多张同作者一律不动（宁可漏改不可错改）。
+			// 实测 fnmedia-ext：装 1.4.21（manifest 仅 maintainer=yujian0815），
+			// 源刷新到 1.4.22 后旧逻辑退回组内第一张卡（alexwcy123 1.4.19）。
+			if !picked && ctx != nil {
+				if d := manifestDistributorFor(g.name, out[pick].InstalledVersion, ctx.meta); d != "" {
+					archEv := localArch()
+					var hits []int
+					for _, j := range cand {
+						if !cardAuthorMatches(&out[j], d) || !installableForArch(&out[j], archEv) {
+							continue
+						}
+						if !versionNotOlder(out[j].LatestVersion, out[pick].InstalledVersion) {
+							continue
+						}
+						hits = append(hits, j)
+					}
+					if len(hits) == 1 {
+						pick = hits[0]
+						reason = "distributor"
+						picked = true
 					}
 				}
 			}

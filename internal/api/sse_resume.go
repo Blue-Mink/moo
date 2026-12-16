@@ -47,6 +47,11 @@ func (s *Server) finalizeOp(v operation.View) bool {
 		return false
 	}
 	s.invalidateCatalog() // 安装/更新/卸载/启停都改变目录内容
+	// 0.6.671：安装/更新/卸载同时改变面板 app/detail 的语义（目录条目 ↔ 已装包
+	// 记录）——清掉该应用详情缓存，避免官方卡继续挂着社区包身份/简介。
+	if v.Kind == "install" || v.Kind == "update" || v.Kind == "uninstall" {
+		s.Panel.InvalidateDetails(v.Target)
+	}
 	// 安装/更新成功累计本机次数（第三方源应用无全局下载量，列表回退展示）
 	if v.Kind == "install" || v.Kind == "update" {
 		s.bumpLocalInstalls(v.Target)

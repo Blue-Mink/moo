@@ -77,6 +77,10 @@ const iconCacheTTL = 24 * time.Hour
 // 仅进程重启才清）；现在过期当 miss（触发重取）+ 写入时顺手清理过期条目。
 const detailCacheTTL = 24 * time.Hour
 
+// detailInstalledGrace 0.6.671：已装包记录（status != noinstall）在详情缓存里的
+// 宽限停留；超过即弃用重取，避免面板侧卸载后官方卡仍显示社区包身份直到 24h。
+const detailInstalledGrace = 3 * time.Minute
+
 // NewPanel 从配置构造。
 //
 // 0.6.255：面板账号已从设置中彻底移除——Panel 始终构造（client 不带账号），
@@ -272,6 +276,15 @@ func applyOfficialDetail(a *AppInfo, d panel.PanelDetail) bool {
 	if dv == "" || av == "" || (dv != av && !strictVersionEqual(dv, av)) {
 		return false
 	}
+	// 0.6.671（new-api 官方卡串源）：版本护栏可被绕过——面板对「同名应用已装
+	// 社区包」的 app/detail，顶层 version 可能被回填成**目录版本**，而 appDetail
+	// 身份字段仍来自本机安装包（distributor/distributorUrl/maintainer/desc）。
+	// 实测：官方 new-api@1.0.0-52 卡写成 Blue-Mink 发行 +
+	// https://github.com/Blue-Mink/FnDepot，面板目录真实发布者是 BooNous。
+	// ⇒ 非 noinstall（已装包记录）一律不抄：宁可空，也不写错身份。
+	if !panelDetailIsCatalogFresh(d) {
+		return false
+	}
 	a.Description = d.AppDetail.Desc
 	if a.Maintainer == "" {
 		a.Maintainer = d.AppDetail.Maintainer
@@ -289,6 +302,16 @@ func applyOfficialDetail(a *AppInfo, d panel.PanelDetail) bool {
 		a.SizeBytes = d.AppDetail.InstallSize
 	}
 	return true
+}
+
+// panelDetailIsCatalogFresh 判断面板详情是否代表「目录条目」而非「本机已装包记录」。
+//
+// 0.6.671（new-api 官方卡串源）：面板 app/detail 顶层 status 直接给出安装态——
+// 实测 noinstall = 目录条目，running = 本机已装包记录。空值（旧面板/单测夹具）
+// 按目录条目处理，保持向后兼容。
+func panelDetailIsCatalogFresh(d panel.PanelDetail) bool {
+	st := strings.TrimSpace(d.Status)
+	return st == "" || strings.EqualFold(st, "noinstall")
 }
 
 // enrichOfficial 用 detailCache 填充官方目录条目的描述与归属信息（幂等）。
@@ -323,8 +346,16 @@ func (p *Panel) detailGet(appName, version string) (panel.PanelDetail, bool) {
 	}
 	p.detailMu.Lock()
 	defer p.detailMu.Unlock()
-	e, ok := p.detailCache[panelDetailKey(appName, version)]
+	k := panelDetailKey(appName, version)
+	e, ok := p.detailCache[k]
 	if !ok || !e.ok || time.Since(e.at) > detailCacheTTL || !detailHasContent(e.detail) {
+		return panel.PanelDetail{}, false
+	}
+	// 0.6.671：已装包记录（status != noinstall）不得长期占位——装/卸可能发生在
+	// 面板侧（Moo 观测不到操作事件），一直当命中会让错误身份挂到 TTL 到期。
+	// 超过宽限期即丢弃当 miss，下一轮回填重取（面板侧卸载后返回目录条目）。
+	if !panelDetailIsCatalogFresh(e.detail) && time.Since(e.at) > detailInstalledGrace {
+		delete(p.detailCache, k)
 		return panel.PanelDetail{}, false
 	}
 	return e.detail, true
@@ -352,8 +383,40 @@ func (p *Panel) detailSet(appName, version string, d panel.PanelDetail) {
 		return
 	}
 	p.detailMu.Lock()
+	defer p.detailMu.Unlock()
 	p.purgeExpiredDetailsLocked()
-	p.detailCache[panelDetailKey(appName, version)] = detailEntry{detail: d, ok: true, at: time.Now()}
+	p.storeDetailLocked(panelDetailKey(appName, version), d)
+}
+
+// storeDetailLocked 写详情条目（调用方须持有 detailMu）。
+//
+// 0.6.671：目录条目（noinstall）一旦取到就保留到 TTL——已装包记录不得覆盖它，
+// 否则「先拿到官方身份、随后装上同名社区包」会把正确身份换成装包元数据。
+// detailSet（enrich 路径）与 ensureBackfill 回填都必须走这里。
+func (p *Panel) storeDetailLocked(k string, d panel.PanelDetail) {
+	if old, ok := p.detailCache[k]; ok && old.ok && detailHasContent(old.detail) &&
+		panelDetailIsCatalogFresh(old.detail) && !panelDetailIsCatalogFresh(d) &&
+		time.Since(old.at) <= detailCacheTTL {
+		return
+	}
+	p.detailCache[k] = detailEntry{detail: d, ok: true, at: time.Now()}
+}
+
+// InvalidateDetails 丢弃某应用的官方详情缓存（0.6.671）。
+//
+// 安装/更新/卸载会改变面板 app/detail 的返回语义（目录条目 ↔ 已装包记录），
+// 由 finalizeOp 在操作终态调用，避免错误身份继续挂在官方卡上。
+func (p *Panel) InvalidateDetails(appName string) {
+	if p == nil || strings.TrimSpace(appName) == "" {
+		return
+	}
+	prefix := strings.TrimSpace(appName) + "@"
+	p.detailMu.Lock()
+	for k := range p.detailCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(p.detailCache, k)
+		}
+	}
 	p.detailMu.Unlock()
 }
 
@@ -443,7 +506,7 @@ func (p *Panel) ensureBackfill() {
 				p.purgeExpiredDetailsLocked()
 				k := panelDetailKey(name, version)
 				if err == nil && d != nil {
-					p.detailCache[k] = detailEntry{detail: *d, ok: true, at: time.Now()}
+					p.storeDetailLocked(k, *d)
 				} else if _, done := p.detailCache[k]; !done {
 					// 仅首记失败（ok=false），保留下一轮重试机会
 					p.detailCache[k] = detailEntry{detail: panel.PanelDetail{AppName: name}, ok: false, at: time.Now()}
@@ -548,7 +611,7 @@ func (s *Server) panelDefaultVolume() int {
 }
 
 // runPanelInstall 官方 cloud 安装：依赖（自动填充）→ 主应用 → 验证。
-func (s *Server) runPanelInstall(ctx context.Context, appName string, pparams panelInstallParams, wizardParams []panel.WizardParam, progress func(string, float64)) error {
+func (s *Server) runPanelInstall(ctx context.Context, appName string, pparams panelInstallParams, wizardParams []panel.WizardParam, userAccess *bool, progress func(string, float64)) error {
 	volume := pparams.VolumeID
 	if volume <= 0 {
 		volume = s.panelDefaultVolume()
@@ -567,7 +630,7 @@ func (s *Server) runPanelInstall(ctx context.Context, appName string, pparams pa
 
 	// 已安装官方应用 → 就地升级（与应用中心 UI「更新」按钮同一路径）。
 	if ia, err := platform.SingleInstalled(ctx, appName); err == nil && ia != nil && ia.Version != "" {
-		return s.runOfficialUpgrade(ctx, appName, wizardParams, progress)
+		return s.runOfficialUpgrade(ctx, appName, wizardParams, userAccess, progress)
 	}
 
 	// 1) 依赖：详情来自 OAuth 缓存/实时查询（0.6.251 起安装本体已不依赖
@@ -590,7 +653,8 @@ func (s *Server) runPanelInstall(ctx context.Context, appName string, pparams pa
 			continue
 		}
 		progress(fmt.Sprintf("安装依赖 %s v%s…", dep.Name, dep.Version), 6)
-		if err := s.daemonInstallOne(ctx, dep.AppName, dep.SourceID, dep.Version, volume, nil, progress); err != nil {
+		// 依赖安装不携带主应用的用户授权决策（仅目标应用安装/升级传递）。
+		if err := s.daemonInstallOne(ctx, dep.AppName, dep.SourceID, dep.Version, volume, nil, nil, progress); err != nil {
 			return fmt.Errorf("依赖 %s 安装失败: %w", dep.Name, err)
 		}
 	}
@@ -601,7 +665,7 @@ func (s *Server) runPanelInstall(ctx context.Context, appName string, pparams pa
 		return err
 	}
 	progress(fmt.Sprintf("安装 %s v%s…", appName, pa.Version), 10)
-	if err := s.daemonInstallOne(ctx, appName, pa.SourceID, pa.Version, volume, wizardParams, progress); err != nil {
+	if err := s.daemonInstallOne(ctx, appName, pa.SourceID, pa.Version, volume, wizardParams, userAccess, progress); err != nil {
 		return err
 	}
 
@@ -614,7 +678,7 @@ func (s *Server) runPanelInstall(ctx context.Context, appName string, pparams pa
 // 目标版本优先取 daemon upgradeInfo（平台权威），目录版本兜底：目录滞后时
 // 走下载通道只会拉到目录里的旧包（实测 trim.preview：目录 0.1.16 vs
 // 升级目标 0.2.4）。无更高版本时返回错误（调用方展示/记录）。
-func (s *Server) runOfficialUpgrade(ctx context.Context, appName string, wizardParams []panel.WizardParam, progress func(string, float64)) error {
+func (s *Server) runOfficialUpgrade(ctx context.Context, appName string, wizardParams []panel.WizardParam, userAccess *bool, progress func(string, float64)) error {
 	ia, err := platform.SingleInstalled(ctx, appName)
 	if err != nil || ia == nil || ia.Version == "" {
 		return fmt.Errorf("%s 不在已装列表，无法升级", appName)
@@ -635,7 +699,7 @@ func (s *Server) runOfficialUpgrade(ctx context.Context, appName string, wizardP
 	for _, p := range wizardParams {
 		params = append(params, platform.WizardParam{Key: p.Key, Value: p.Value})
 	}
-	if err := platform.UpgradeCloud(ctx, appName, ia.SourceID, target, params, func(pct float64) {
+	if err := platform.UpgradeCloudWithScope(ctx, appName, ia.SourceID, target, params, userAccess, func(pct float64) {
 		progress(fmt.Sprintf("升级 %s → v%s…", appName, target), pct)
 	}); err != nil {
 		// 结果未知 ≠ 失败：平台在任务完成或预检拒绝后都会回收任务记录
@@ -662,7 +726,7 @@ func (s *Server) runOfficialUpgrade(ctx context.Context, appName string, wizardP
 // daemonInstallOne 单个官方应用：daemon cloud 下载 → install/task → 轮询。
 // 走 /var/run/com.trim.app.center.sock（daemon 通道），全程无需面板登录；
 // 与应用中心 UI「安装」按钮同路径（0.6.251 起替换面板 HTTP 通道）。
-func (s *Server) daemonInstallOne(ctx context.Context, appName, sourceID, version string, volume int, customParams []panel.WizardParam, progress func(string, float64)) error {
+func (s *Server) daemonInstallOne(ctx context.Context, appName, sourceID, version string, volume int, customParams []panel.WizardParam, userAccess *bool, progress func(string, float64)) error {
 	if sourceID == "" {
 		return errors.New("缺少应用中心 sourceID（目录数据可能过期，请点「立即检查」后重试）")
 	}
@@ -670,7 +734,7 @@ func (s *Server) daemonInstallOne(ctx context.Context, appName, sourceID, versio
 	for _, p := range customParams {
 		params = append(params, platform.WizardParam{Key: p.Key, Value: p.Value})
 	}
-	return platform.InstallCloud(ctx, appName, sourceID, version, volume, s.installAutoStart(), params, func(pct float64) {
+	return platform.InstallCloudWithScope(ctx, appName, sourceID, version, volume, s.installAutoStart(), params, userAccess, func(pct float64) {
 		progress(fmt.Sprintf("从官方应用中心下载并安装 %s… %d%%", appName, int(pct)), pct)
 	})
 }
@@ -710,29 +774,29 @@ func (s *Server) panelWizard(w http.ResponseWriter, r *http.Request, appName str
 	defer cancel()
 	pa, err := s.panelApp(appName)
 	if err != nil {
-		writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()})
+		writeJSON(w, addScopeFields(map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()}, nil, nil))
 		return
 	}
 	info, err := platform.FetchCloudWizard(ctx, appName, pa.Version)
 	if err != nil {
 		// 快路径失败（包还没下载）→ 下载兜底后重取一次。
 		if _, derr := s.panelDownloadOnly(ctx, appName, pa.SourceID, pa.Version, s.panelDefaultVolume()); derr != nil {
-			writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": derr.Error()})
+			writeJSON(w, addScopeFields(map[string]any{"appname": appName, "has_wizard": false, "error": derr.Error()}, nil, nil))
 			return
 		}
 		info, err = platform.FetchCloudWizard(ctx, appName, pa.Version)
 		if err != nil {
-			writeJSON(w, map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()})
+			writeJSON(w, addScopeFields(map[string]any{"appname": appName, "has_wizard": false, "error": err.Error()}, nil, nil))
 			return
 		}
 	}
-	writeJSON(w, map[string]any{
+	writeJSON(w, addScopeFields(map[string]any{
 		"appname":           appName,
 		"version":           pa.Version,
 		"has_wizard":        info.HasWizard,
 		"content":           info.Content,
 		"install_volume_id": s.panelDefaultVolume(),
-	})
+	}, info.APIScope, info.OldAPIScope))
 }
 
 // panelDownloadOnly 仅触发官方下载并等待完成（向导前置），走 daemon 通道

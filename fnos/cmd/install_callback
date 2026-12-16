@@ -35,6 +35,68 @@ case "${wdir}" in
         exit 1
         ;;
 esac
+# 0.6.680：官方 App Center 向导的 file/directory 字段会传绝对路径。
+# 绝对路径须为 /volN 卷下的普通共享目录（与运行期下载目录白名单同口径）；
+# 空值/旧相对路径保持原兼容行为。以下全部使用 POSIX sh 语法。
+case "${wdir}" in
+    /*)
+        _wdir_chk="${wdir}"
+        while [ "${_wdir_chk%/}" != "${_wdir_chk}" ]; do
+            _wdir_chk="${_wdir_chk%/}"
+        done
+        case "${_wdir_chk}" in
+            /vol[1-9]*/*)
+                _vol="${_wdir_chk#/}"
+                _vol="${_vol%%/*}"
+                _rest="${_wdir_chk#/}"
+                _rest="${_rest#*/}"
+                _ok=1
+                case "${_vol}" in
+                    vol[1-9]*)
+                        _num="${_vol#vol}"
+                        case "${_num}" in
+                            ''|*[!0-9]*) _ok=0 ;;
+                        esac
+                        ;;
+                    *) _ok=0 ;;
+                esac
+                case "${_rest}" in
+                    ''|/*|*//*|*/..|/..|../*) _ok=0 ;;
+                esac
+                _first="${_rest%%/*}"
+                case "${_first}" in
+                    ''|docker|_*|.*) _ok=0 ;;
+                    @appshare) ;;
+                    @*) _ok=0 ;;
+                esac
+                case "${_rest}" in
+                    */*) _scan="${_rest#*/}" ;;
+                    *) _scan="" ;;
+                esac
+                while [ -n "${_scan}" ]; do
+                    _seg="${_scan%%/*}"
+                    case "${_seg}" in
+                        ''|.*|@*) _ok=0 ;;
+                    esac
+                    if [ "${_seg}" = "${_scan}" ]; then
+                        _scan=""
+                    else
+                        _scan="${_scan#*/}"
+                    fi
+                done
+                if [ "${_ok}" -ne 1 ]; then
+                    echo "下载目录不合法：${wdir}（必须是 /volN 下普通共享文件夹，不能是 docker、_ 或 @ 开头的目录，也不允许 ..）" > "${TRIM_TEMP_LOGFILE}"
+                    exit 1
+                fi
+                wdir="${_wdir_chk}"
+                ;;
+            *)
+                echo "下载目录不合法：${wdir}（绝对路径必须位于 /volN/<子目录> 下，不能选择卷根）" > "${TRIM_TEMP_LOGFILE}"
+                exit 1
+                ;;
+        esac
+        ;;
+esac
 wagree="${wizard_license_agree:-}"
 if [ "${wizard_ran}" -eq 1 ] && [ -z "${wagree}" ]; then
     echo "未接受许可协议：请在许可协议步骤勾选同意" > "${TRIM_TEMP_LOGFILE}"

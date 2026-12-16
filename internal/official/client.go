@@ -63,8 +63,14 @@ func (m *Manager) doGet(ctx context.Context, bizPath string, query url.Values) (
 }
 
 // StoreList 拉全量商店应用（自动翻页，limit 200/页）。
+//
+// 0.6.670：按「appName + version」去重并按页早停。官方云商店列表接口会虚报
+// total（实测 total=1000，实际只有 500 个唯一应用，后半段的页返回前面页的
+// 重复条目）——不去重时源卡片 app_count 报 1000、应用列表却只有 500，口径
+// 对不上，用户会以为丢了应用。
 func (m *Manager) StoreList(ctx context.Context) ([]StoreApp, error) {
 	var out []StoreApp
+	seen := make(map[string]struct{}, 512)
 	const pageSize = 200
 	for page := 1; page <= 20; page++ {
 		q := url.Values{}
@@ -84,15 +90,39 @@ func (m *Manager) StoreList(ctx context.Context) ([]StoreApp, error) {
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return nil, fmt.Errorf("列表解析失败: %w", err)
 		}
+		added := 0
 		for i := range payload.List {
 			payload.List[i].Raw = nil
+			key := storeListKey(payload.List[i])
+			if key == "" {
+				key = fmt.Sprintf("__anon_%d_%d", page, i)
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
 			out = append(out, payload.List[i])
+			added++
 		}
-		if len(payload.List) < pageSize || len(out) >= payload.Total {
+		// added == 0：整页都是已见条目（服务端在重放前面的页），继续翻无意义。
+		if len(payload.List) < pageSize || added == 0 || (payload.Total > 0 && len(out) >= payload.Total) {
 			return out, nil
 		}
 	}
 	return out, nil
+}
+
+// storeListKey 是 StoreList 的去重键：appName 优先（缺失退回显示名）再拼版本。
+// 只去掉「同名同版本」的完全重复，同名不同版本仍各自保留；无任何标识返回 ""。
+func storeListKey(a StoreApp) string {
+	id := strings.TrimSpace(a.AppName)
+	if id == "" {
+		id = strings.TrimSpace(a.Name)
+	}
+	if id == "" {
+		return ""
+	}
+	return id + "\x00" + strings.TrimSpace(a.Version)
 }
 
 // StoreDetail 单个应用详情。
