@@ -7,7 +7,7 @@
  * 约束：不改生产代码、不改既有测试断言；每个 it 独立可跑。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { AppInfo, AppWizard, PanelDetailResponse, PanelInstallParams, WizardParam } from './api/client';
 
@@ -110,7 +110,7 @@ vi.mock('sonner', () => {
 vi.mock('@/components/ui/sonner', () => ({ Toaster: () => null }));
 
 const MockWizardDialog = (props: Record<string, unknown>) => {
-  ctrl.lastWizard = props;
+  useEffect(() => { ctrl.lastWizard = props; }, [props]);
   const wizard = props.wizard as AppWizard | undefined;
   return (
     <div
@@ -125,7 +125,7 @@ const MockWizardDialog = (props: Record<string, unknown>) => {
   );
 };
 const MockPanelInstallDialog = (props: Record<string, unknown>) => {
-  ctrl.lastPanel = props;
+  useEffect(() => { ctrl.lastPanel = props; }, [props]);
   const detail = props.detail as PanelDetailResponse | undefined;
   return (
     <div data-testid="panel-install-dialog" data-appname={detail?.app?.appName ?? ''}>
@@ -134,7 +134,7 @@ const MockPanelInstallDialog = (props: Record<string, unknown>) => {
   );
 };
 const MockSourceWizardDialog = (props: Record<string, unknown>) => {
-  ctrl.lastSource = props;
+  useEffect(() => { ctrl.lastSource = props; }, [props]);
   return (
     <div data-testid="source-wizard-dialog">
       <button type="button" data-testid="source-confirm" onClick={() => (props.onConfirm as (p: WizardParam[]) => void)(ctrl.sourceParams)}>confirm</button>
@@ -142,7 +142,7 @@ const MockSourceWizardDialog = (props: Record<string, unknown>) => {
   );
 };
 const MockAppDetailDialog = (props: Record<string, unknown>) => {
-  ctrl.lastDetail = props;
+  useEffect(() => { ctrl.lastDetail = props; }, [props]);
   const app = props.app as AppInfo | null;
   return (
     <div data-testid="app-detail-dialog" data-open={String(!!props.open)} data-app={app?.key ?? ''}>
@@ -151,7 +151,7 @@ const MockAppDetailDialog = (props: Record<string, unknown>) => {
   );
 };
 const MockSharePosterDialog = (props: Record<string, unknown>) => {
-  ctrl.lastShare = props;
+  useEffect(() => { ctrl.lastShare = props; }, [props]);
   const app = props.app as AppInfo | null;
   return <div data-testid="share-poster-dialog" data-app={app?.key ?? ''}>share</div>;
 };

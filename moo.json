@@ -29,14 +29,14 @@
      "packages": {
       "x86": {
        "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.682/moo_0.6.682_x86.fpk",
-       "sha256": "40f82433bc21a5c637e821fb932969e484f63e2af677ef89ff432fd8c8f8394b",
-       "size": 5837031,
+       "sha256": "d3e2d02a4bfe2c40b5216194b6f972622740ae4f42dffec8e5cf1b1b97180ef8",
+       "size": 5836881,
        "size_mb": 5.57
       },
       "arm": {
        "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.682/moo_0.6.682_arm.fpk",
-       "sha256": "9f384f2131bd4023b7f80234ddb2b53457a5828cab74d924797d9236cbba805f",
-       "size": 5336186,
+       "sha256": "a0eed6914d1d960ea032d46a96f2f984f1417be2888189897176522178254737",
+       "size": 5336190,
        "size_mb": 5.09
       }
      }
@@ -60,7 +60,7 @@
      }
     }
    },
-   "sha256": "40f82433bc21a5c637e821fb932969e484f63e2af677ef89ff432fd8c8f8394b",
+   "sha256": "d3e2d02a4bfe2c40b5216194b6f972622740ae4f42dffec8e5cf1b1b97180ef8",
    "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos/ICON.PNG",
    "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/README.md",
    "labels": "系统工具",
@@ -75,7 +75,7 @@
    "updated_at": "2026-12-16T14:46:01+08:00",
    "version": "0.6.682",
    "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.682/moo_0.6.682_x86.fpk",
-   "size": 5837031,
+   "size": 5836881,
    "service_port": "38100",
    "size_mb": 5.57,
    "changelog": ""

@@ -58,7 +58,7 @@
 
 | # | 做什么 | 说明 |
 | --- | --- | --- |
-| 1 | [下载 FPK](https://github.com/Blue-Mink/moo/releases/latest) | 当前 `0.6.682` · x86 `40f82433bc21a5c637e821fb932969e484f63e2af677ef89ff432fd8c8f8394b`（5.57MB） / arm `9f384f2131bd4023b7f80234ddb2b53457a5828cab74d924797d9236cbba805f`（5.09MB） |
+| 1 | [下载 FPK](https://github.com/Blue-Mink/moo/releases/latest) | 当前 `0.6.682` · x86 `d3e2d02a4bfe2c40b5216194b6f972622740ae4f42dffec8e5cf1b1b97180ef8`（5.57MB） / arm `a0eed6914d1d960ea032d46a96f2f984f1417be2888189897176522178254737`（5.09MB） |
 | 2 | 应用中心 → 手动安装 | 向导可选 Web 端口（默认 `38100`） |
 | 3 | 面板打开 `/app/moo/` | 统一网关入口，继承面板登录 + 仅管理员 |
 | 4 | （可选）配置推送渠道 | 设置 → 通知设置：企业微信 / 钉钉 / 飞书等 7 种外部渠道 |
