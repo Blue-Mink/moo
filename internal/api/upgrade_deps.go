@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"moo/internal/platform"
@@ -128,25 +129,42 @@ func (s *Server) withUpgradeDeps(ctx context.Context, appName string, stopDeps b
 	// checked=false（未装/预检失败）时按「无依赖」处理，不阻断升级——
 	// 真正的失败仍由升级本身报出（保持原错误语义）。
 	deps, _ := platform.RunningDependentsForInstalled(ctx, appName)
-	stopped := make([]string, 0, len(deps))
+	pending := make([]string, 0, len(deps))
 	for _, d := range deps {
-		if d.AppName == "" {
-			continue
+		if d.AppName != "" {
+			pending = append(pending, d.AppName)
 		}
-		if err := platform.StopApp(ctx, d.AppName); err != nil {
+	}
+	if len(pending) > 0 {
+		// 0.6.685：把依赖方名字显式带给前端，依赖阶段 toast 才能说清停了谁。
+		progress("正在停用依赖应用："+strings.Join(pending, "、")+"…", 3)
+	}
+	stopped := make([]string, 0, len(pending))
+	for _, name := range pending {
+		if err := platform.StopApp(ctx, name); err != nil {
 			// 有一个停不掉，升级必然再次 16006：回滚已停的，直接如实报错。
 			s.startDeps(stopped)
 			return err
 		}
-		stopped = append(stopped, d.AppName)
+		stopped = append(stopped, name)
 	}
 	if len(stopped) > 0 {
-		progress("已停用依赖应用，开始升级…", 8)
+		progress("已停用依赖应用："+strings.Join(stopped, "、")+"，开始升级…", 8)
 		s.addDepStop(appName, stopped)
 	}
 	defer func() {
-		s.startDeps(stopped)
+		if len(stopped) > 0 {
+			progress("正在恢复依赖应用："+strings.Join(stopped, "、")+"…", 99)
+		}
+		failed := s.startDepsResult(stopped)
 		s.removeDepStop(appName)
+		if len(stopped) > 0 {
+			if len(failed) == 0 {
+				progress("已恢复依赖应用："+strings.Join(stopped, "、"), 99)
+			} else {
+				progress("部分依赖应用恢复失败："+strings.Join(failed, "、"), 99)
+			}
+		}
 	}()
 	return fn()
 }
@@ -154,7 +172,11 @@ func (s *Server) withUpgradeDeps(ctx context.Context, appName string, stopDeps b
 // startDeps 尽力恢复（单独成函数便于测试时替换观察）。
 // 0.6.548：单次失败不再静默——自动更新夜里无人值守，启动任务偶发拥挤时
 // 需要重试几次；仍失败则留日志 + dep_stops 标记交给启动后 sweep。
-func (s *Server) startDeps(names []string) {
+func (s *Server) startDeps(names []string) { _ = s.startDepsResult(names) }
+
+// startDepsResult 尽力恢复依赖应用，并返回重试后仍失败的名单（供进度/告警使用）。
+func (s *Server) startDepsResult(names []string) []string {
+	var failed []string
 	for _, n := range names {
 		if n == "" {
 			continue
@@ -170,8 +192,10 @@ func (s *Server) startDeps(names []string) {
 		}
 		if err != nil {
 			log.Printf("[dep-stops] 恢复 %s 失败（已重试 %d 次）: %v", n, depStopRetry, err)
+			failed = append(failed, n)
 		}
 	}
+	return failed
 }
 
 // SweepDepStops 启动后兜底：上次进程在升级中被杀/断电，依赖方还停着。

@@ -1670,7 +1670,8 @@ func SingleInstalled(ctx context.Context, appName string) (*InstalledApp, error)
 		return nil, err
 	}
 	for i := range apps {
-		if apps[i].AppName == appName {
+		// 0.6.684：daemon 记账名与源/面板请求名可能仅大小写不同（如 Gitea vs gitea）。
+		if strings.EqualFold(apps[i].AppName, appName) {
 			return &apps[i], nil
 		}
 	}
@@ -1967,7 +1968,8 @@ func FindInstalled(ctx context.Context, appName string) (*InstalledApp, error) {
 		return nil, err
 	}
 	for i := range list {
-		if list[i].AppName == appName {
+		// 0.6.684：已装身份查询统一大小写不敏感（daemon 名 vs 源条目名）。
+		if strings.EqualFold(list[i].AppName, appName) {
 			return &list[i], nil
 		}
 	}

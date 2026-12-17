@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, FileText, Folder, FolderPlus, Loader2, RotateCcw } from 'lucide-react';
 import {
   Dialog,
@@ -44,6 +44,8 @@ export function WizardPathPicker({
   const [mkdirName, setMkdirName] = useState('');
   const [mkdirError, setMkdirError] = useState('');
   const [mkdirBusy, setMkdirBusy] = useState(false);
+  // 0.6.684：请求序号守卫——旧 load 迟到（乱序返回/重开换 initialPath）不得覆盖新请求状态。
+  const loadSeqRef = useRef(0);
 
   const cancelMkdir = () => {
     setMkdirOpen(false);
@@ -98,6 +100,7 @@ export function WizardPathPicker({
 
   const load = useCallback(
     async (target: string) => {
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       setError('');
       setSelectedFile('');
@@ -110,16 +113,18 @@ export function WizardPathPicker({
           mode,
           mode === 'file' ? accept : undefined,
         );
+        if (seq !== loadSeqRef.current) return;
         setCurrent(res.path || target);
         setParent(res.parent || '');
         setEntries(res.entries || []);
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         setCurrent(target);
         setParent('');
         setEntries([]);
         setError(err instanceof Error ? err.message : '读取目录失败');
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) setLoading(false);
       }
     },
     [mode, accept],

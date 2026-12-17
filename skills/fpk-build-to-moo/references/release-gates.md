@@ -57,6 +57,7 @@
 - 至少覆盖：首装（含 `--env`）、配置改端口、卸载保留/删除数据、升级四步、失败路径、商店添加源/安装/更新。
 
 ## 5. 发布门
+- **已发布向导字段兼容门（0.6.682 撤包事故，永久）**：改了 `fnos/wizard/*` 字段名/type 或安装回调的版本，必须跑「旧版已装（`app_env` 仍存旧字段值）→ 用真实平台 `update/task` 升级到新包」验证，并保留新字段 `wizard_download_dir_pick` + 旧 `wizard_download_dir` 兼容读取；**只测全新安装不算过门**（0.680–682 把 `wizard_download_dir` 从 text 改 file，旧值 `downloads` 被平台以 `Code 10000: file wizard_download_dir must be an absolute path` 拒绝，所有老安装「更新胶囊」永久失败）。
 - 用户验收 + 明确推送口令；**推送是独立动作**，前置门禁通过 ≠ 授权推送。
 - **打 tag 前必须先等 GitHub main 的 Gate 绿**（2026-11-05 事故：commit 推上去立刻打 tag，Gate 随即在 tag 上判红）：
   `python3 tools/wait_ci_green.py --expect-sha <即将打 tag 的 GitHub sha>`

@@ -11,7 +11,7 @@ import { act } from 'react';
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { default: UninstallDialog } = await import('./UninstallDialog');
-import type { AppInfo } from '../api/client';
+import type { AppInfo, UninstallImpact } from '../api/client';
 
 const app = {
   key: 'demo@src', appname: 'demo', display_name: '演示应用',
@@ -31,11 +31,11 @@ afterEach(() => {
   container = null; root = null;
 });
 
-function mount(onConfirm = vi.fn(), onOpenChange = vi.fn()) {
+function mount(onConfirm = vi.fn(), onOpenChange = vi.fn(), impact?: UninstallImpact) {
   root = createRoot(container!);
   act(() => {
     root!.render(
-      <UninstallDialog app={app} open onOpenChange={onOpenChange} onConfirm={onConfirm} />,
+      <UninstallDialog app={app} open onOpenChange={onOpenChange} onConfirm={onConfirm} impact={impact} />,
     );
   });
   return { onConfirm, onOpenChange };
@@ -51,6 +51,7 @@ describe('卸载弹窗 · 保留/删除数据二选一（0.6.615）', () => {
     expect(document.body.textContent).toContain('卸载并删除数据');
     expect(document.body.textContent).toContain('@appdata/demo');
     expect(document.body.textContent).toContain('不可恢复');
+    expect(document.querySelector('[data-testid="uninstall-dependents-warning"]')).toBeNull();
   });
 
   it('点「保留数据卸载」→ onConfirm(false)', () => {
@@ -72,5 +73,20 @@ describe('卸载弹窗 · 保留/删除数据二选一（0.6.615）', () => {
     act(() => { btn('uninstall-cancel')!.click(); });
     expect(onConfirm).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('有依赖时显示只读提醒与运行中名单，且不阻断卸载按钮（0.6.685）', () => {
+    const impact: UninstallImpact = { dependents: [
+      { appname: 'dep-a', display_name: '依赖甲', running: false },
+      { appname: 'dep-b', display_name: '', running: true },
+    ] };
+    const { onConfirm } = mount(vi.fn(), vi.fn(), impact);
+    const warn = document.querySelector('[data-testid="uninstall-dependents-warning"]');
+    expect(warn?.textContent).toContain('依赖提醒');
+    expect(warn?.textContent).toContain('依赖甲、dep-b');
+    expect(warn?.textContent).toContain('其中正在运行：dep-b');
+    expect(warn?.textContent).toContain('请先停用它们后重试');
+    act(() => { btn('uninstall-keep')!.click(); });
+    expect(onConfirm).toHaveBeenCalledWith(false);
   });
 });

@@ -710,9 +710,10 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 	if ias, err := platform.ListInstalled(ctx); err == nil {
 		for _, ia := range ias {
 			if ia.UpgradeInfo != nil && ia.UpgradeInfo.Version != "" {
-				officialUpgrade[ia.AppName] = true
+				// 0.6.684：daemon 已装名与目录条目名大小写可能不同，统一按小写键匹配。
+				officialUpgrade[strings.ToLower(ia.AppName)] = true
 				if ia.UpgradeInfo.AutoUpdateFailed {
-					autoFailed[ia.AppName] = true
+					autoFailed[strings.ToLower(ia.AppName)] = true
 				}
 			}
 		}
@@ -747,7 +748,7 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 			key: a.Key, appName: a.AppName, display: display, source: src,
 			target:   a.AvailableVersion,
 			sha:      a.Sha256,
-			official: a.Source == OfficialSourceID || officialUpgrade[a.AppName],
+			official: a.Source == OfficialSourceID || officialUpgrade[strings.ToLower(a.AppName)],
 			blocked:  autoUpdateBlockedReason(a.AppName, autoFailed, depPolicy, canStopDeps),
 		})
 	}
@@ -1033,7 +1034,7 @@ func autoUpdateBlockedReason(appName string, autoFailed map[string]bool, policy 
 }
 
 func blockedReason(appName string, autoFailed map[string]bool) string {
-	if autoFailed[appName] {
+	if autoFailed[appName] || autoFailed[strings.ToLower(appName)] {
 		return "平台自动更新已失败（需手动确认向导或先停用依赖）"
 	}
 	return ""
@@ -3698,7 +3699,7 @@ func (s *Server) listDownloads(w http.ResponseWriter, r *http.Request) {
 			Size:      fi.Size(),
 			ModAt:     fi.ModTime().Format(time.RFC3339),
 			AppName:   appName,
-			Installed: installed[appName],
+			Installed: installedNameMatch(installed, appName), // 0.6.685：大小写不敏感口径
 		}
 		// 321R8：改用按路径的 DisplayFor（直接解析「正在展示的这个文件」的
 		// manifest），不再按文件名派生 appname 做 Lookup——后者对版本化文件名
@@ -3719,7 +3720,7 @@ func (s *Server) listDownloads(w http.ResponseWriter, r *http.Request) {
 				// 包内 appname 与文件名不一致时（如 istoreos.fpk →
 				// com.istoreos.vm），以包内为准做安装态判断
 				f.AppName = info.AppName
-				f.Installed = installed[info.AppName] || f.Installed
+				f.Installed = installedNameMatch(installed, info.AppName) || f.Installed // 0.6.685
 			}
 		} else if fpkLocalInstance.Pending(full) {
 			f.Parsing = true
@@ -4214,7 +4215,8 @@ func (s *Server) installFpkFileSSE(w http.ResponseWriter, f http.Flusher, r *htt
 				list, lerr := platform.ListInstalled(r.Context())
 				if lerr == nil {
 					for _, a := range list {
-						if a.AppName == staged.AppName &&
+						// 0.6.684：daemon 已装名与 staged 名可能仅大小写不同。
+						if strings.EqualFold(a.AppName, staged.AppName) &&
 							(!staged.Installed || a.Version == staged.Version) {
 							done = true
 							break
@@ -4370,6 +4372,23 @@ func listInstalledNames() map[string]bool {
 		}
 	}
 	return out
+}
+
+// installedNameMatch 0.6.685：已装名大小写不敏感匹配（与 0.6.684 统一口径
+// strings.EqualFold 一致；保留精确 map 命中的快路径）。空名一律不匹配。
+func installedNameMatch(installed map[string]bool, name string) bool {
+	if name == "" {
+		return false
+	}
+	if installed[name] {
+		return true
+	}
+	for k := range installed {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxJSONBodyBytes 是 JSON 请求体上限（0.6.207-panel D4）：防超大 body

@@ -147,6 +147,23 @@ func (p *Pipeline) resolveDownloadDir(progress ProgressFn) (string, error) {
 	return "", fmt.Errorf("下载目录 %s 不可写（%v）；请在设置页更换 FPK 下载目录", p.Downloads, primaryErr)
 }
 
+// checkStagedAppIdentity 防「源条目 appname 与包内 manifest appname 不一致」（0.6.684）：
+// 典型如源条目声明 fnmonitor，但 FPK manifest 的 appname 已改成 fnmonitor.appstore——
+// 平台会把包装成另一个应用身份，原条目永远显示「有更新」，更新动作每次回
+// 「已安装 X，无需重复安装」，形成永远消不掉的假更新循环。
+// 大小写差异（源条目 gitea vs manifest Gitea）是既有源数据惯例，EqualFold 放行。
+func checkStagedAppIdentity(app *source.App, staged *platform.StagedPackage) error {
+	if app == nil || staged == nil {
+		return nil
+	}
+	want := strings.TrimSpace(app.Name)
+	got := strings.TrimSpace(staged.AppName)
+	if want == "" || got == "" || strings.EqualFold(want, got) {
+		return nil
+	}
+	return fmt.Errorf("安装包身份不一致：源条目应用名为 %s，但安装包 manifest 声明的应用名为 %s——继续会装到另一个应用身份，导致「有更新」永远无法消除；本次已取消，请向源维护者反馈该源条目 appname 有误，或改用其他来源", want, got)
+}
+
 // Install 从源安装（或升级）应用，向导参数自动填充，全流程阻塞至完成。
 func (p *Pipeline) Install(ctx context.Context, sourceName, appName string, progress ProgressFn) error {
 	return p.InstallWithParams(ctx, sourceName, appName, nil, progress)
@@ -222,6 +239,13 @@ func (p *Pipeline) InstallWithOptions(ctx context.Context, sourceName, appName s
 		progress("暂存安装包…", 8+platform.NormalizeProgress(f)*12)
 	})
 	if err != nil {
+		return err
+	}
+	// 0.6.684：源条目 appname 与包内 manifest appname 不一致 → 立即拒绝
+	//（见 checkStagedAppIdentity）。刚解的 -tpk 先清掉，后续流程与平台任务
+	// 一律不再提交，避免装成另一个应用身份后留下永远消不掉的「有更新」。
+	if err := checkStagedAppIdentity(app, staged); err != nil {
+		platform.RemoveStagedPackage(staged.Path)
 		return err
 	}
 	// 注意：暂存目录不能在 defer 里清理——客户端断开/任务被平台回收时
@@ -405,11 +429,20 @@ func (p *Pipeline) StageOnly(ctx context.Context, sourceName, appName string, pr
 		return nil, err
 	}
 	defer release()
-	return platform.StageFpk(ctx, fpkPath, func(f float64) {
+	staged, err := platform.StageFpk(ctx, fpkPath, func(f float64) {
 		// 0.6.325 H4(D2)：同款千分位归一（StageOnly 与 InstallWithParams
 		// 消费同一个 daemon 进度字段，量纲一致）。
 		progress("暂存安装包…", platform.NormalizeProgress(f)*100)
 	})
+	if err != nil {
+		return nil, err
+	}
+	// 0.6.684：同 InstallWithOptions——身份不一致提前拒绝（向导/预下载阶段也不放行）。
+	if err := checkStagedAppIdentity(app, staged); err != nil {
+		platform.RemoveStagedPackage(staged.Path)
+		return nil, err
+	}
+	return staged, nil
 }
 
 // downloadPct 把下载字节进度映射到安装管线「下载段」刻度 5→35。
@@ -636,7 +669,8 @@ func (p *Pipeline) verifyResult(ctx context.Context, appName, targetVersion stri
 		lastListErr = err
 		if err == nil {
 			for _, a := range list {
-				if a.AppName != appName {
+				// 0.6.684：已装名与源/staged 名大小写可能不同。
+				if !strings.EqualFold(a.AppName, appName) {
 					continue
 				}
 				lastSeen = a.Version

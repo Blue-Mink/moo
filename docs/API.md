@@ -2,7 +2,7 @@
 
 > 版本基线：**0.6.667**（2026-12-13）· 适用架构：fnOS x86_64 / arm64（Go 后端 + React 前端单二进制服务）
 >
-> 本文档覆盖 Moo 对外提供的全部 128 个 HTTP 端点，含请求/响应结构、SSE 事件协议、认证与安全模型、构建部署流程。文中不出现任何真实主机地址、凭据或令牌；示例一律使用占位符。
+> 本文档覆盖 Moo 对外提供的全部 129 个 HTTP 端点，含请求/响应结构、SSE 事件协议、认证与安全模型、构建部署流程。文中不出现任何真实主机地址、凭据或令牌；示例一律使用占位符。
 
 ---
 
@@ -52,14 +52,14 @@
 - `Content-Type: application/json`（POST/PUT 必须）；响应 `Accept-Encoding: gzip` 时 JSON 透明压缩（SSE 与二进制直通不压缩）。
 - 列表类大响应（如 `GET /api/apps`）带 **ETag**，支持 `If-None-Match` → `304` 协商缓存。
 
-### 1.3 端点统计（2026-12-16 按代码重算，共 128 条）
+### 1.3 端点统计（2026-12-17 按代码重算，共 129 条）
 
 | 域 | 数量 |
 |---|---|
 | 系统与状态 | 8 |
 | 应用目录 | 6 |
 | 发现页推荐 | 2 |
-| 安装/更新/卸载/下载（SSE） | 11 |
+| 安装/更新/卸载/下载（SSE） | 12 |
 | 应用控制与信息 | 11 |
 | 应用源管理 | 13 |
 | 收藏 | 2 |
@@ -74,7 +74,7 @@
 | 官方应用中心 | 12 |
 | KSpeeder 独立应用 | 2 |
 | 分享海报 | 6 |
-| **合计** | **128** |
+| **合计** | **129** |
 
 ### 1.4 上限与超时（2026-10-01 API 审计）
 
@@ -481,7 +481,7 @@ unknown（6h）/ channel（2h，需连续两次命中才算数）四类条目，
 
 ## 7. 安装 / 更新 / 卸载 / 下载
 
-以下端点均为 **requireAdmin + SSE**。`{key}` 为 AppInfo.key（URL 编码）。
+以下端点均需 **requireAdmin**（SSE 端点以事件流返回）。`{key}` 为 AppInfo.key（URL 编码）。
 
 | 端点 | 说明 |
 |---|---|
@@ -489,6 +489,7 @@ unknown（6h）/ channel（2h，需连续两次命中才算数）四类条目，
 | `POST /api/apps/{key}/stage` | 仅下载+暂存 FPK（SSE 进度；供「先下载、后弹安装向导」流程使用，下载完成后 `GET /wizard` 缓存命中） |
 | `POST /api/apps/{key}/update` | 更新到 `available_version`（保留 @appdata 数据） |
 | `POST /api/apps/{key}/uninstall` | 卸载（走平台标准管线）。`?delete_data=1` = 连 `@appdata/<appname>` 一并删除；缺省 / `0` = 保留数据（0.6.615，其余取值 400） |
+| `GET /api/apps/{key}/uninstall-impact` | 卸载前只读依赖预检（0.6.685）：返回依赖方清单与运行状态，仅提示不自动停用；读取失败 fail-open 返回空清单（`Cache-Control: no-store`） |
 | `POST /api/ops/{id}/cancel` | 取消排队中/运行中的操作（0.6.587；真取消 ctx，终态 `canceled`） |
 | `POST /api/apps/{key}/download-task` | 仅下载 FPK 到缓存（不安装），生成可暂停/续传任务 |
 | `POST /api/apps/{key}/task/pause` | 暂停下载任务 |

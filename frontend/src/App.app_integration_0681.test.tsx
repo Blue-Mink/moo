@@ -68,6 +68,7 @@ const ctrl = vi.hoisted(() => ({
   lastSource: null as Record<string, unknown> | null,
   lastDetail: null as Record<string, unknown> | null,
   lastShare: null as Record<string, unknown> | null,
+  lastList: null as Record<string, unknown> | null,
 }));
 
 
@@ -93,11 +94,12 @@ vi.mock('./api/client', async () => {
   };
 });
 
+const toastSpy = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock('sonner', () => {
   const fn = vi.fn();
   const toast = Object.assign(fn, {
     success: vi.fn(),
-    error: vi.fn(),
+    error: toastSpy.error,
     info: vi.fn(),
     warning: vi.fn(),
     message: vi.fn(),
@@ -156,6 +158,7 @@ const MockSharePosterDialog = (props: Record<string, unknown>) => {
   return <div data-testid="share-poster-dialog" data-app={app?.key ?? ''}>share</div>;
 };
 const MockAppList = (props: Record<string, unknown>) => {
+  useEffect(() => { ctrl.lastList = props; }, [props]);
   const apps = (props.apps as AppInfo[] | undefined) ?? [];
   return (
     <div data-testid="mock-applist">
@@ -310,6 +313,7 @@ beforeEach(async () => {
   ctrl.lastSource = null;
   ctrl.lastDetail = null;
   ctrl.lastShare = null;
+  ctrl.lastList = null;
   localStorage.clear();
   window.history.replaceState(null, '', '/');
   document.body.innerHTML = '';
@@ -603,5 +607,74 @@ describe('App.tsx 页面级集成（0.6.681）', () => {
     await waitFor(() => byTestId('share-poster-dialog'), 'SharePosterDialog');
     expect(mustTestId('share-poster-dialog').getAttribute('data-app')).toBe(fav.key);
     expect((ctrl.lastShare?.app as AppInfo).key).toBe(fav.key);
+  });
+});
+
+describe('0.6.684 fetchWizard 返回 error 必须提示并中止安装', () => {
+  beforeEach(() => { toastSpy.error.mockReset(); });
+
+  it('w1 社区安装：fetchWizard 返回 error → toast.error 原文、不 installApp、无残留操作态', async () => {
+    const app = makeApp();
+    const msg = '安装包身份不一致（appname guard）：拒绝安装';
+    api.fetchApps.mockResolvedValue({ apps: [app], last_check: '', upgrade_allowed: true });
+    api.fetchWizard.mockResolvedValue({ appname: app.appname, has_wizard: false, content: [], api_scope: [], error: msg });
+    await renderApp();
+    await waitFor(() => byTestId(`install-${app.key}`), 'app list');
+    clickTestId(`install-${app.key}`);
+    await waitFor(() => toastSpy.error.mock.calls.length > 0, 'wizard error toast');
+    await flush(15);
+    expect(api.fetchWizard).toHaveBeenCalledWith(app.key);
+    expect(toastSpy.error.mock.calls[0][0]).toBe(msg);
+    const opts = toastSpy.error.mock.calls[0][1] as { action?: { label?: string } } | undefined;
+    expect(opts?.action?.label).toBe('上报');
+    expect(api.installApp).not.toHaveBeenCalled();
+    expect(byTestId('wizard-dialog')).toBeNull();
+    const ops = ctrl.lastList?.appOperations as Map<string, unknown> | undefined;
+    expect(ops?.has(app.key) ?? false).toBe(false);
+    expect(ops?.size ?? 0).toBe(0);
+  });
+
+  it('w2 社区安装：fetchWizard 无 error 且无向导 → 仍回落直装 installApp', async () => {
+    const app = makeApp();
+    api.fetchApps.mockResolvedValue({ apps: [app], last_check: '', upgrade_allowed: true });
+    api.fetchWizard.mockResolvedValue({ appname: app.appname, has_wizard: false, content: [], api_scope: [] });
+    await renderApp();
+    await waitFor(() => byTestId(`install-${app.key}`), 'app list');
+    clickTestId(`install-${app.key}`);
+    await waitFor(() => api.installApp.mock.calls.length > 0, 'installApp fallback');
+    expect(api.installApp.mock.calls[0][0]).toBe(app.key);
+    expect(toastSpy.error).not.toHaveBeenCalled();
+    expect(byTestId('wizard-dialog')).toBeNull();
+  });
+
+  it('w3 官方安装：PanelInstallDialog 确认后 fetchWizard error → toast.error、不 installApp、清向导 loading 态', async () => {
+    const app = makeApp({
+      key: 'officialapp@fnos-official', appname: 'officialapp', display_name: '官方应用',
+      source: 'fnos-official', description: 'official desc',
+    });
+    const msg = '应用名与安装包不一致（0.6.684 appname guard）';
+    let resolveWizard!: (w: AppWizard) => void;
+    const wizPromise = new Promise<AppWizard>((res) => { resolveWizard = res; });
+    api.fetchApps.mockResolvedValue({ apps: [app], last_check: '', upgrade_allowed: true });
+    api.fetchPanelDetail.mockResolvedValue(panelDetail(app.appname));
+    api.fetchWizard.mockReturnValue(wizPromise);
+    ctrl.panelParams = { volumeID: 1 };
+    await renderApp();
+    await waitFor(() => byTestId(`install-${app.key}`), 'app list');
+    clickTestId(`install-${app.key}`);
+    await waitFor(() => byTestId('panel-install-dialog'), 'panel install dialog');
+    clickTestId('panel-confirm');
+    await waitFor(() => byTestId('wizard-dialog'), 'wizard loading dialog');
+    expect(mustTestId('wizard-dialog').getAttribute('data-loading')).toBe('true');
+    expect(api.fetchWizard).toHaveBeenCalledWith(app.appname);
+    expect(api.installApp).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveWizard({ appname: app.appname, has_wizard: false, content: [], api_scope: [], error: msg });
+    });
+    await waitFor(() => toastSpy.error.mock.calls.length > 0, 'official wizard error toast');
+    await flush(15);
+    expect(toastSpy.error.mock.calls[0][0]).toBe(msg);
+    expect(api.installApp).not.toHaveBeenCalled();
+    expect(byTestId('wizard-dialog')).toBeNull();
   });
 });

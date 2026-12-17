@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } fr
 import { createPortal } from 'react-dom';
 import { useDebouncedValue, useKeyboardDock, useIsDesktop, useCoarsePointer } from './lib/hooks';
 import { appOpKey, busyOpForApp, opForApp } from './lib/appOpKey';
+import { dependencyProgressToast } from './lib/dependencyProgressToast';
 import { LayoutGrid, CheckCircle2, RefreshCw, Settings, ChevronsLeft, ChevronsRight, Search, X, Film, ArrowDownToLine, Globe, Loader2, AlertTriangle, CircleX, CircleCheck, WifiOff, Compass, Brain, Clapperboard, Network, ChevronsUpDown, ChevronDown, Gamepad2, Camera, Zap, Code2, Home, Database, Cpu, Star, BellOff, EyeOff, Grid2x2, Sparkles, MousePointer2, Download, Menu, Table2, Server, MessageSquare, Boxes, Cctv } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -31,12 +32,12 @@ import UninstallDialog from './components/UninstallDialog';
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog';
 import AppRowList from './components/AppRowList';
 import { MinimalIconGridM, AuroraGridM } from './components/ViewModeGrids';
-import { fetchApps, fetchAppDetail, triggerCheck, installApp, stageApp, updateApp, uninstallApp, cancelOp, fetchStatus, fetchStoreUpdate, triggerStoreUpdate, reloadApps, ignoreUpdate, unignoreUpdate, hideApp, unhideApp, fetchRecommended, fetchDedupSummary, fetchWizard, controlApp, appWebUrl, isPublicAccessContext, urlReachableInPublicContext, isFnOSAppWebview, fetchPanelDetail, sourceLabel, effectiveMaintainer, fetchFavorites, toggleFavorite, fetchSettings, fetchSearchSourceKeys, updateSettings, fetchFpkDownloads, uploadFpkDownload, fetchManualUpdates, fetchSelfUpdateLast, type ManualUpdatesResponse, type SelfUpdateLast } from './api/client';
+import { fetchApps, fetchAppDetail, triggerCheck, installApp, stageApp, updateApp, uninstallApp, fetchUninstallImpact, cancelOp, fetchStatus, fetchStoreUpdate, triggerStoreUpdate, reloadApps, ignoreUpdate, unignoreUpdate, hideApp, unhideApp, fetchRecommended, fetchDedupSummary, fetchWizard, controlApp, appWebUrl, isPublicAccessContext, urlReachableInPublicContext, isFnOSAppWebview, fetchPanelDetail, sourceLabel, effectiveMaintainer, fetchFavorites, toggleFavorite, fetchSettings, fetchSearchSourceKeys, updateSettings, fetchFpkDownloads, uploadFpkDownload, fetchManualUpdates, fetchSelfUpdateLast, type ManualUpdatesResponse, type SelfUpdateLast } from './api/client';
 import { connectFnOSBridge, openAppInShell } from './lib/fnos-bridge';
 import { alphaInitial } from './lib/pinyin';
 import { isLinkLike, sourceKey } from './lib/sourceKey';
 import { installPresenceTracking } from './lib/pagePresence';
-import type { AppInfo, AppOperation, SSECallback, RecommendedApp, AppWizard, WizardParam, PanelDetailResponse, PanelInstallParams, OperationErrorDetail } from './api/client';
+import type { AppInfo, AppOperation, SSECallback, RecommendedApp, AppWizard, WizardParam, PanelDetailResponse, PanelInstallParams, OperationErrorDetail, UninstallImpact } from './api/client';
 import { wizardNeedsDialog } from './lib/wizardScope';
 import { toast } from "sonner"
 import { Toaster } from "@/components/ui/sonner"
@@ -159,6 +160,9 @@ const App: React.FC = () => {
   const [reportTarget, setReportTarget] = useState<{ app: string; step: string; error: string } | null>(null);
   // 0.6.615：卸载弹窗（保留数据 / 删除数据 二选一）。purge 集合用于终态提示区分。
   const [uninstallTarget, setUninstallTarget] = useState<AppInfo | null>(null);
+  // 0.6.685：卸载前只读依赖提醒（fail-open，不影响卸载按钮/流程）。
+  const [uninstallImpact, setUninstallImpact] = useState<UninstallImpact | null>(null);
+  const uninstallImpactSeqRef = useRef(0);
   const uninstallPurgeRef = useRef<Set<string>>(new Set());
 
   const [appOperations, setAppOperations] = useState<Map<string, AppOperation>>(new Map());
@@ -479,6 +483,8 @@ const App: React.FC = () => {
   const canceledKeysRef = useRef<Set<string>>(new Set());
   // 0.6.590：本地已确认取消的卡片 → 一段时间内忽略该卡后续进度事件（避免 UI 弹回「下载中」）。
   const suppressOpsRef = useRef<Map<string, number>>(new Map());
+  // 0.6.685：依赖阶段 toast 去重（同一 op 的停用/恢复消息；SSE 续传重复补发时不重复弹）。
+  const depToastSeenRef = useRef<Set<string>>(new Set());
   // 0.6.269：源声明的安装向导（moo.json wizard.fields）——先收集、后走 FPK 探测流；
   // 收集值暂存 ref，最终在 runInstall 调用点与 FPK 向导参数合并（?wizard= 契约）。
   const [sourceWizardApp, setSourceWizardApp] = useState<AppInfo | null>(null);
@@ -1252,6 +1258,19 @@ const App: React.FC = () => {
       return;
     }
 
+    // 0.6.685：依赖方停用/恢复的明确名称提示（借鉴 FnDepot 0.9.1），只加提示不改流程。
+    const depNotice = dependencyProgressToast(data.message);
+    if (depNotice) {
+      const dedupe = `${opId || key}:${depNotice.text}`;
+      if (!depToastSeenRef.current.has(dedupe)) {
+        depToastSeenRef.current.add(dedupe);
+        if (depToastSeenRef.current.size > 64) depToastSeenRef.current.clear();
+        if (depNotice.kind === 'success') toast.success(depNotice.text);
+        else if (depNotice.kind === 'error') toast.error(depNotice.text, { duration: depNotice.duration ?? 8000 });
+        else toast.info(depNotice.text);
+      }
+    }
+
     setAppOp(key, {
       id: opId || appOperationsRef.current.get(key)?.id,
       step: data.step || 'processing',
@@ -1418,6 +1437,26 @@ const App: React.FC = () => {
       w = await fetchWizard(key);
     } catch {
       w = null;
+    }
+    const wizError = w?.error;
+    if (wizError && wizError.trim()) {
+      // 0.6.684：/wizard 在黑名单 / appname 守卫 / 暂存或取向导失败时返回 HTTP 200
+      // {has_wizard:false, error:"..."}；必须提示并中止安装，不能忽略 error 继续
+      // runInstall（会二次下载后再报错）。
+      setAppOp(key, null);
+      setWizardApp(null);
+      setWizardDef(null);
+      setWizardLoading(false);
+      setPanelWizardParams(null);
+      pendingSourceParamsRef.current = [];
+      toast.error(wizError, {
+        duration: 8000,
+        action: {
+          label: '上报',
+          onClick: () => setReportTarget({ app: appname, step: 'wizard', error: wizError })
+        }
+      });
+      return;
     }
     if (wizardNeedsDialog(w, 'install')) {
       // FPK 自带向导 / 授权范围确认：源向导值已暂存 ref，WizardDialog onConfirm 处合并
@@ -1661,7 +1700,22 @@ const App: React.FC = () => {
 
   const handleUninstall = useCallback((app: AppInfo) => {
     // 0.6.615：先弹窗二选一，再由弹窗回调真正执行卸载。
+    // 0.6.685：打开弹窗即异步取依赖提醒；失败/超时保持空清单，绝不阻断卸载。
+    const seq = ++uninstallImpactSeqRef.current;
     setUninstallTarget(app);
+    setUninstallImpact(null);
+    void fetchUninstallImpact(app.key).then(
+      (impact) => {
+        if (uninstallImpactSeqRef.current === seq) setUninstallImpact(impact);
+      },
+      () => undefined,
+    );
+  }, []);
+
+  const closeUninstallDialog = useCallback(() => {
+    uninstallImpactSeqRef.current += 1;
+    setUninstallTarget(null);
+    setUninstallImpact(null);
   }, []);
 
   const handleCancelOp = useCallback((app: AppInfo) => {
@@ -3411,6 +3465,23 @@ const App: React.FC = () => {
             setWizardDef(null);
             fetchWizard(app.appname)
               .then((w) => {
+                const wizError = w?.error;
+                if (wizError && wizError.trim()) {
+                  // 0.6.684：官方安装预取向导返回 error（黑名单 / appname 守卫等）→
+                  // 提示并中止，不回落 runInstall 二次下载安装后才报错。
+                  setWizardApp(null);
+                  setWizardDef(null);
+                  setWizardLoading(false);
+                  setPanelWizardParams(null);
+                  toast.error(wizError, {
+                    duration: 8000,
+                    action: {
+                      label: '上报',
+                      onClick: () => setReportTarget({ app: app.appname, step: 'wizard', error: wizError })
+                    }
+                  });
+                  return;
+                }
                 if (wizardNeedsDialog(w, 'install')) {
                   setWizardDef(w);
                   setWizardLoading(false);
@@ -3548,10 +3619,11 @@ const App: React.FC = () => {
       <UninstallDialog
         app={uninstallTarget}
         open={!!uninstallTarget}
-        onOpenChange={(open) => { if (!open) setUninstallTarget(null); }}
+        impact={uninstallImpact}
+        onOpenChange={(open) => { if (!open) closeUninstallDialog(); }}
         onConfirm={(deleteData) => {
           const target = uninstallTarget;
-          setUninstallTarget(null);
+          closeUninstallDialog();
           if (target) void performUninstall(target, deleteData);
         }}
       />

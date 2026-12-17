@@ -9,7 +9,7 @@ fn-knock@kci-lnk aurora-12
 fnmedia-ext@yujian0815 aurora-5
 fnmusic-ext@javycoder aurora-7
 ipsense@wangbujiangwude aurora-8
-fnmonitor@MisiteQ aurora-3
+fnmonitor.appstore@fnos-official aurora-3
 ainvr@zsunny6658 aurora-2
 wb2api@shuangji66 aurora-10
 moo-mate@Blue-Mink aurora-11

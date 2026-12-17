@@ -228,27 +228,43 @@ func (s *Server) withUpgradeDepsChecked(ctx context.Context, appName string, all
 	if ok, missing := depAllAllowed(deps, allow); !ok {
 		return &DepNotAllowedError{App: appName, Blockers: deps, Missing: missing}
 	}
-	stopped := make([]string, 0, len(deps))
+	pending := make([]string, 0, len(deps))
 	for _, d := range deps {
-		if d.AppName == "" {
-			continue
+		if d.AppName != "" {
+			pending = append(pending, d.AppName)
 		}
-		if err := platform.StopApp(ctx, d.AppName); err != nil {
+	}
+	if len(pending) > 0 {
+		progress("正在停用依赖应用："+strings.Join(pending, "、")+"…", 3)
+	}
+	stopped := make([]string, 0, len(pending))
+	for _, name := range pending {
+		if err := platform.StopApp(ctx, name); err != nil {
 			s.startDeps(stopped) // 停不掉就回滚：不半途升级
-			return fmt.Errorf("停用依赖方 %s 失败: %w", d.AppName, err)
+			return fmt.Errorf("停用依赖方 %s 失败: %w", name, err)
 		}
-		stopped = append(stopped, d.AppName)
+		stopped = append(stopped, name)
 	}
 	if len(stopped) > 0 {
-		progress("已停用依赖应用，开始升级…", 8)
+		progress("已停用依赖应用："+strings.Join(stopped, "、")+"，开始升级…", 8)
 		s.addDepStop(appName, stopped)
 		if onStopped != nil {
 			onStopped(stopped)
 		}
 	}
 	defer func() {
-		s.startDeps(stopped)
+		if len(stopped) > 0 {
+			progress("正在恢复依赖应用："+strings.Join(stopped, "、")+"…", 99)
+		}
+		failed := s.startDepsResult(stopped)
 		s.removeDepStop(appName)
+		if len(stopped) > 0 {
+			if len(failed) == 0 {
+				progress("已恢复依赖应用："+strings.Join(stopped, "、"), 99)
+			} else {
+				progress("部分依赖应用恢复失败："+strings.Join(failed, "、"), 99)
+			}
+		}
 	}()
 	return fn(ctx, progress)
 }

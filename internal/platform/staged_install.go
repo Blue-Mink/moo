@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -39,7 +40,8 @@ func VerifyInstalled(ctx context.Context, appName string) error {
 		list, err := ListInstalled(ctx)
 		if err == nil {
 			for _, a := range list {
-				if a.AppName == appName {
+				// 0.6.684：daemon 已装名与 staged/源条目名大小写可能不同。
+				if strings.EqualFold(a.AppName, appName) {
 					return nil
 				}
 			}

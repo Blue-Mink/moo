@@ -111,7 +111,7 @@ const AppCard: React.FC<AppCardProps> = ({ app, operation, onInstall, onUpdate, 
       case 'pulling': return '正在拉取镜像...';
       case 'installing': return '正在安装...';
       case 'verifying': return '正在验证...';
-      case 'starting': return '正在启动...';
+      case 'starting': return '装载中...';
       case 'stopping': return '正在停止...';
       case 'uninstalling': return '正在卸载...';
       default: return '处理中...';

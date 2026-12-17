@@ -745,7 +745,8 @@ func (s *Server) verifyPanelInstalled(ctx context.Context, appName string) error
 	for {
 		if list, err := platform.ListInstalled(ctx); err == nil {
 			for _, a := range list {
-				if a.AppName == appName {
+				// 0.6.684：官方目录名与 daemon 已装名大小写可能不同。
+				if strings.EqualFold(a.AppName, appName) {
 					return nil
 				}
 			}

@@ -1186,6 +1186,24 @@ export const uninstallApp = (key: string, onEvent: SSECallback, deleteData = fal
   return streamSSE(apiUrl(`/api/apps/${encodeURIComponent(key)}/uninstall${qs}`), onEvent, { kind: 'uninstall', target: key });
 };
 
+/** 0.6.685：卸载前只读依赖预检（仅提示，不自动停用；失败时调用方静默按空处理）。 */
+export interface UninstallImpactApp {
+  appname: string;
+  display_name: string;
+  running: boolean;
+}
+export interface UninstallImpact {
+  dependents: UninstallImpactApp[];
+}
+export const fetchUninstallImpact = async (key: string): Promise<UninstallImpact> => {
+  const r = await apiFetch(apiUrl(`/api/apps/${encodeURIComponent(key)}/uninstall-impact`));
+  if (!r.ok) {
+    const b = await r.json().catch(() => null);
+    throw new Error(b?.error || `依赖检查失败 (${r.status})`);
+  }
+  return r.json() as Promise<UninstallImpact>;
+};
+
 // 启动 / 停用已安装应用（与 fnOS 应用中心同步）
 /** 0.6.587：真取消（后端取消 op ctx；此前「取消」只断 SSE，后台继续跑）。 */
 export const cancelOp = async (id: string): Promise<void> => {

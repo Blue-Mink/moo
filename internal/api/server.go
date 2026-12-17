@@ -390,6 +390,8 @@ func (s *Server) Handler(trust bool) http.Handler {
 	mux.HandleFunc("POST /api/sysupdate/check", s.requireAdmin(s.sysUpdateCheck))
 	mux.HandleFunc("POST /api/apps/{key}/update", s.requireAdmin(s.appUpdateSSE))
 	mux.HandleFunc("POST /api/apps/{key}/uninstall", s.requireAdmin(s.appUninstallSSE))
+	// 0.6.685：卸载弹窗的只读依赖提醒（fail-open，不改变运行态）。
+	mux.HandleFunc("GET /api/apps/{key}/uninstall-impact", s.requireAdmin(s.appUninstallImpact))
 	mux.HandleFunc("POST /api/apps/{key}/download-task", s.requireAdmin(s.appDownloadTaskSSE))
 	mux.HandleFunc("POST /api/apps/{key}/task/pause", s.requireAdmin(s.appTaskPause))
 	mux.HandleFunc("POST /api/apps/{key}/task/resume", s.requireAdmin(s.appTaskResume))
