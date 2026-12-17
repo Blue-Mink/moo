@@ -58,7 +58,7 @@ MAX_CONSEC_FAIL = 3            # 连续失败达到该次数写一次 HEARTBEAT
 RETRY_BACKOFF = 3600           # 配额不足/中止后 1 小时内不再重试
 LOG_MAX_BYTES = 256 * 1024     # 探针日志轮转阈值
 
-# 白名单：只认这 5 个上游仓库（与 mate-default-index.json 的 source 一一对应）。
+# 白名单：只认这些上游仓库（与 mate-default-index.json 的 source 一一对应）。
 # 新增条目必须同时改这里和清单，避免脚本去追不认识的仓库。
 UPSTREAM = {
     "com.dustinky.qwenpaw": "naspk-com/QwenPaw",
@@ -72,6 +72,8 @@ UPSTREAM = {
     "autounpack": "ffvz7850/autounpack-fnos",
     "folder-picker": "ffvz7850/folder-picker",
     "caesium": "ffvz7850/caesium-fnos",
+    # 2026-12-17 新增（kci-lnk/yochacha，随远端清单一起登记）
+    "yochacha": "kci-lnk/yochacha",
 }
 UA = "moo-mate-upstream-sync/1.0"
 # 需要「以包内 manifest 为准」的应用：tag 是日期或与包内版本脱钩的仓库。
