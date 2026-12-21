@@ -40,7 +40,7 @@ export const relFuture = (at: number, now: number): string => {
 
 /**
  * 加速源测速的时序说明：
- * 「上次测速 2 分钟前 · 下次约 3 分钟后（当前不活跃，最长 15 分钟）」
+ * 「上次测速 2 分钟前 · 下次约 3 分钟后（当前不活跃，最长 6 小时）」
  * 无 last_probe（从未测速）→ 返回空串（界面不渲染）。
  */
 export const probeTimingText = (h?: ProbeTimingInput | null, now: number = Date.now()): string => {
@@ -51,8 +51,12 @@ export const probeTimingText = (h?: ProbeTimingInput | null, now: number = Date.
   const next = h.next_probe ? new Date(h.next_probe).getTime() : NaN;
   if (Number.isFinite(next)) out += ` · 下次约 ${relFuture(next, now)}`;
   if (h.idle_throttled) {
-    const gapMin = Math.max(1, Math.round((h.idle_gap_s ?? 900) / 60));
-    out += `（当前不活跃，最长 ${gapMin} 分钟）`;
+    // issue #39：不活跃降频窗从 15 分钟拉长到 6 小时，整小时用「小时」展示。
+    const gapSec = Math.max(60, h.idle_gap_s ?? 6 * 3600);
+    const gapText = gapSec >= 3600 && gapSec % 3600 === 0
+      ? `${gapSec / 3600} 小时`
+      : `${Math.max(1, Math.round(gapSec / 60))} 分钟`;
+    out += `（当前不活跃，最长 ${gapText}）`;
   }
   return out;
 };

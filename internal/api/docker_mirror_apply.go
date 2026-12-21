@@ -171,7 +171,7 @@ func (s *Server) dockerMirrorApply(w http.ResponseWriter, r *http.Request) {
 // 按既有逻辑探本地回环 127.0.0.1:5443（自签名证书走 dkLocalClient）。
 // 变量形态 = 单测注入缝。
 var dockerAutoProbeFn = func(ctx context.Context, opt config.MirrorOption) (latencyMS int64, ok bool) {
-	base, client := opt.URL, http.DefaultClient
+	base, client := opt.URL, probeHTTPClient
 	if opt.Key == "kspeeder" {
 		base = "https://" + config.KSpeederLocalAddr + "/"
 		client = dkLocalClient

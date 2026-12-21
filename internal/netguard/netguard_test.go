@@ -6,7 +6,7 @@ import (
 )
 
 func TestPublicRejectsInternal(t *testing.T) {
-	SetRebuilder(nil)
+	SetTrustedOrigins(nil)
 	cases := []string{
 		"http://127.0.0.1:5666/",         // 环回
 		"http://172.16.0.5/admin",        // 私网
@@ -28,7 +28,7 @@ func TestPublicRejectsInternal(t *testing.T) {
 }
 
 func TestPublicAllowsPublic(t *testing.T) {
-	SetRebuilder(nil)
+	SetTrustedOrigins(nil)
 	if _, err := Public("https://raw.githubusercontent.com/o/r/main/f.txt"); err != nil {
 		t.Fatalf("公共 raw 地址应放行: %v", err)
 	}
@@ -37,17 +37,29 @@ func TestPublicAllowsPublic(t *testing.T) {
 	}
 }
 
-func TestExemptAllowsPrivate(t *testing.T) {
-	SetRebuilder(func() []string {
-		return []string{"172.16.0.99"}
+func TestTrustedOriginAllowsExactPrivate(t *testing.T) {
+	SetTrustedOrigins(func() []Origin {
+		return []Origin{{Scheme: "http", Host: "172.16.0.99", Port: "8080"}}
 	})
-	// 豁免主机直接放行（管理员自建镜像/源场景）
-	if _, err := Public("http://172.16.0.99:8080/x"); err != nil {
-		t.Fatalf("豁免私网地址应放行: %v", err)
+	defer SetTrustedOrigins(nil)
+	// 精确 Origin（scheme+host+port）在 PublicTrusted 下放行（自建镜像/源场景）
+	if _, err := PublicTrusted("http://172.16.0.99:8080/x"); err != nil {
+		t.Fatalf("可信精确 origin 应放行: %v", err)
 	}
-	// 其它私网地址仍拒绝
-	if _, err := Public("http://172.16.0.2/admin"); err == nil {
-		t.Fatal("非豁免私网地址应拒绝")
+	// 同主机其它端口 / 其它协议 / 严格 Public 一律拒绝（旧 host 级豁免已拆除）
+	for _, u := range []string{
+		"http://172.16.0.99:8081/x",
+		"https://172.16.0.99:8080/x",
+	} {
+		if _, err := PublicTrusted(u); err == nil {
+			t.Errorf("PublicTrusted(%q) 应拒绝（非精确 origin）", u)
+		}
+	}
+	if _, err := Public("http://172.16.0.99:8080/x"); err == nil {
+		t.Error("Public 必须严格拒绝私有地址（不继承可信 origin）")
+	}
+	if _, err := PublicTrusted("http://172.16.0.2/admin"); err == nil {
+		t.Fatal("未登记私网地址应拒绝")
 	}
 }
 
@@ -67,7 +79,7 @@ func TestIsLoopback(t *testing.T) {
 }
 
 func TestPublicSchemeGuard(t *testing.T) {
-	SetRebuilder(nil)
+	SetTrustedOrigins(nil)
 	for _, u := range []string{
 		"-x16",
 		"--exec=touch /tmp/pwned",

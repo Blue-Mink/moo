@@ -70,15 +70,19 @@ func TestFpkIconFallbackSingleFlight_326LF(t *testing.T) {
 	}
 }
 
-// TestNormalizeReadmeCT_326LF 上游 text/plain 归一为 markdown；html 保持原样。
+// TestNormalizeReadmeCT_326LF 上游/缓存任何 Content-Type 一律归一到 text/markdown
+// （H-1 2026-12-21：不再放行 text/html / xhtml 等活跃内容类型）。
 func TestNormalizeReadmeCT_326LF(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"", "text/markdown; charset=utf-8"},
 		{"text/plain", "text/markdown; charset=utf-8"},
 		{"text/plain; charset=utf-8", "text/markdown; charset=utf-8"},
 		{"application/octet-stream", "text/markdown; charset=utf-8"},
-		{"text/html; charset=utf-8", "text/html; charset=utf-8"},
+		{"text/markdown; charset=utf-8; charset=utf-8", "text/markdown; charset=utf-8"},
 		{"text/markdown; charset=utf-8", "text/markdown; charset=utf-8"},
+		{"text/html", "text/markdown; charset=utf-8"},
+		{"text/html; charset=utf-8", "text/markdown; charset=utf-8"},
+		{"application/xhtml+xml", "text/markdown; charset=utf-8"},
 	}
 	for _, c := range cases {
 		if got := normalizeReadmeCT(c.in); got != c.want {

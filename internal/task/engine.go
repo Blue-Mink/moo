@@ -16,13 +16,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,6 +42,18 @@ type Engine struct {
 	MinAria2Bytes int64
 
 	client *http.Client
+
+	proxyMu sync.Mutex
+	egress  *netguard.EgressProxy
+
+	// P1-4 观测计数（进程内累计，重启归零）：aria2 尝试/成功/失败/回退
+	// 与最近一次回退原因（截断，仅 admin 统计接口可见）。
+	aria2Attempts atomic.Int64
+	aria2Success  atomic.Int64
+	aria2Failed   atomic.Int64
+	aria2Fallback atomic.Int64
+	statMu        sync.Mutex
+	lastFallback  string
 }
 
 // NewEngine 创建引擎；aria2Bin 为空表示自动探测失败/显式禁用。
@@ -46,7 +62,33 @@ func NewEngine(aria2Bin string) *Engine {
 		Aria2Bin:      aria2Bin,
 		Aria2Conn:     16,
 		MinAria2Bytes: 2 * 1024 * 1024,
-		client:        &http.Client{}, // 不设超时：大文件下载
+		client:        netguard.NewClient(0), // 不设超时：大文件下载；连接/重定向均经 netguard 校验
+	}
+}
+
+// egressProxy 懒启动本机受保护出站代理（aria2 只能经它下载）。
+func (e *Engine) egressProxy() (*netguard.EgressProxy, error) {
+	e.proxyMu.Lock()
+	defer e.proxyMu.Unlock()
+	if e.egress != nil {
+		return e.egress, nil
+	}
+	p, err := netguard.NewEgressProxy()
+	if err != nil {
+		return nil, err
+	}
+	e.egress = p
+	return p, nil
+}
+
+// Close 释放本机受保护出站代理（进程退出/测试收尾；重复调用安全）。
+func (e *Engine) Close() {
+	e.proxyMu.Lock()
+	p := e.egress
+	e.egress = nil
+	e.proxyMu.Unlock()
+	if p != nil {
+		_ = p.Close()
 	}
 }
 
@@ -85,6 +127,11 @@ type DownloadOpts struct {
 	Progress func(done, size int64)
 	// OnFail 每个候选（含 aria2 阶段）失败时的回调，可选（日志/SSE 提示）。
 	OnFail func(candidate, stage string, err error)
+	// AllowAria2 默认 false；为 true 时尝试 aria2 多连接。0.6.686 后续批次起，
+	// aria2 只能经本机回环受保护 egress 代理出站（netguard 每次请求做 DNS/IP
+	// 校验 + 不跟随重定向；代理启动失败/aria2 失败自动回退内置 Go 单连接）。
+	// 生产安装/手动下载调用点显式置 true；其它调用保持默认安全单连接。
+	AllowAria2 bool
 }
 
 // Download 下载到完成：候选按序尝试，每个候选内先 aria2（如适用）再内置单连接。
@@ -113,7 +160,7 @@ func (e *Engine) Download(ctx context.Context, o DownloadOpts) error {
 			}
 			continue
 		}
-		if _, gerr := netguard.Public(u); gerr != nil {
+		if _, gerr := netguard.PublicTrusted(u); gerr != nil {
 			errs = append(errs, fmt.Sprintf("%s %s: 地址被安全策略拒绝: %v", line, u, gerr))
 			if o.OnFail != nil {
 				o.OnFail(u, fmt.Sprintf("候选%d/%d", i+1, len(o.Candidates)), gerr)
@@ -259,21 +306,114 @@ func (e *Engine) checkSHA256(o DownloadOpts) error {
 	return nil
 }
 
-// tryOne 单个候选：aria2（如适用）失败则回退同 URL 内置单连接。
+// EngineStats 是下载引擎的运行观测快照（GET /api/aria2/stats）。
+type EngineStats struct {
+	Aria2Attempts int64
+	Aria2Success  int64
+	Aria2Failed   int64
+	Aria2Fallback int64
+	LastFallback  string
+	Egress        *netguard.EgressStats
+}
+
+// Stats 汇总 aria2 计数与受保护代理统计（无副作用）。
+func (e *Engine) Stats() EngineStats {
+	st := EngineStats{
+		Aria2Attempts: e.aria2Attempts.Load(),
+		Aria2Success:  e.aria2Success.Load(),
+		Aria2Failed:   e.aria2Failed.Load(),
+		Aria2Fallback: e.aria2Fallback.Load(),
+	}
+	e.statMu.Lock()
+	st.LastFallback = e.lastFallback
+	e.statMu.Unlock()
+	e.proxyMu.Lock()
+	p := e.egress
+	e.proxyMu.Unlock()
+	if p != nil {
+		es := p.Stats()
+		st.Egress = &es
+	}
+	return st
+}
+
+func (e *Engine) setLastFallback(s string) {
+	e.statMu.Lock()
+	e.lastFallback = s
+	e.statMu.Unlock()
+}
+
+func downloadURLHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "?"
+	}
+	return u.Hostname()
+}
+
+func shortErrText(err error, max int) string {
+	if err == nil || max <= 0 {
+		return ""
+	}
+	s := strings.Join(strings.Fields(err.Error()), " ")
+	rs := []rune(s)
+	if len(rs) > max {
+		return string(rs[:max]) + "…"
+	}
+	return s
+}
+
+// tryOne 单个候选：AllowAria2 且 aria2 可用/大小合适时走受保护代理版 aria2
+// （失败回退同 URL 内置单连接）；默认全程内置安全单连接。
+// P1-4：成功/失败均计数并打日志（回退不再静默）。
 func (e *Engine) tryOne(ctx context.Context, o DownloadOpts, u string) error {
-	if e.Aria2Bin != "" && (o.SizeBytes <= 0 || o.SizeBytes >= e.MinAria2Bytes) {
+	if o.AllowAria2 && e.Aria2Bin != "" && (o.SizeBytes <= 0 || o.SizeBytes >= e.MinAria2Bytes) {
+		e.aria2Attempts.Add(1)
+		start := time.Now()
 		err := e.runAria2(ctx, o, u)
 		if err == nil {
+			e.aria2Success.Add(1)
+			sz := o.SizeBytes
+			if fi, statErr := os.Stat(o.DestPath); statErr == nil {
+				sz = fi.Size()
+			}
+			log.Printf("[aria2] 完成 host=%s 用时=%s size=%d", downloadURLHost(u), time.Since(start).Round(time.Millisecond), sz)
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err() // 暂停：不试下一个候选
 		}
+		e.aria2Failed.Add(1)
+		e.aria2Fallback.Add(1)
+		reason := shortErrText(err, 240)
+		e.setLastFallback(reason)
+		log.Printf("[aria2] 回退内置单连接 host=%s 原因=%s", downloadURLHost(u), reason)
 		if o.OnFail != nil {
 			o.OnFail(u, "aria2", err)
 		}
 	}
 	return e.runHTTP(ctx, o, u)
+}
+
+// aria2CleanEnv 过滤子进程环境里的所有代理变量（*_proxy，大小写不敏感）。
+// 根因（2026-12-21 实测）：宿主 no_proxy 含回环与私网网段时，
+// aria2 会按 no_proxy 绕过 --all-proxy 直连——既让受保护出站代理形同虚设
+// （私有目标可被源数据诱导直连，H-2 SSRF 失效），也让「真实 aria2 经代理」
+// 测试假通过（日志里代理计数全 0）。去掉后所有请求都必须经本机代理。
+func aria2CleanEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		key := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			key = kv[:i]
+		}
+		k := strings.ToLower(strings.TrimSpace(key))
+		if strings.HasSuffix(k, "_proxy") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 var aria2ProgressRe = regexp.MustCompile(`\[(?:#[0-9a-f]+|[^#\s]+) ([\d.]+)([KMG]iB)/([\d.]+)([KMG]iB)\(`)
@@ -288,11 +428,22 @@ var aria2Unit = map[string]int64{"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 // 注意：io.Pipe 的 EOF 只能来自 pw.Close()（子进程退出不会自动关 pw），
 // 因此必须由 Wait 完成后显式关 pw，否则解析 goroutine 永久阻塞。
 func (e *Engine) runAria2(ctx context.Context, o DownloadOpts, u string) error {
+	px, err := e.egressProxy()
+	if err != nil {
+		return fmt.Errorf("本机受保护出站代理不可用: %w", err)
+	}
 	// 单 URI 用 CLI 参数（-o 绝对落盘名 + URL 位置参数），不用输入文件——
 	// 输入文件里 out= 的绝对路径在部分 aria2 版本会被按 CWD 相对解析（2026-09-22
 	// 实测 aria2 1.36：out=/tmp/x → 落到 <CWD>/tmp/x）。
 	// .aria2 控制文件自动伴随 dest，暂停/续传依赖它。
+	if dir := filepath.Dir(o.DestPath); dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0o755)
+	}
 	args := []string{
+		"--no-conf=true",
+		"--all-proxy=http://" + px.Addr(),
+		"--all-proxy-user=" + px.User(),
+		"--all-proxy-passwd=" + px.Password(),
 		fmt.Sprintf("-x%d", e.Aria2Conn),
 		fmt.Sprintf("-s%d", e.Aria2Conn),
 		"--max-tries=2",
@@ -308,10 +459,12 @@ func (e *Engine) runAria2(ctx context.Context, o DownloadOpts, u string) error {
 		"--lowest-speed-limit=20K",
 		"--summary-interval=2",
 		"--allow-overwrite=true",
-		"-o", o.DestPath,
+		"-d", filepath.Dir(o.DestPath),
+		"-o", filepath.Base(o.DestPath),
 		u,
 	}
 	cmd := exec.Command(e.Aria2Bin, args...) // 不用 CommandContext：暂停要 SIGTERM 保存续传状态
+	cmd.Env = aria2CleanEnv(os.Environ())    // 清代理环境：NO_PROXY 命中会让 aria2 绕过 --all-proxy（P1-4）
 	var outBuf syncBuffer
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
@@ -360,13 +513,14 @@ func (e *Engine) runAria2(ctx context.Context, o DownloadOpts, u string) error {
 		}
 	}()
 
-	err := <-waitCh
+	err = <-waitCh
 	pr.Close()
 	if ctx.Err() != nil {
 		return ctx.Err() // 暂停：.aria2 控制文件 + 已写部分保留
 	}
 	if err != nil {
 		tail := strings.TrimSpace(outBuf.String())
+		tail = strings.ReplaceAll(tail, px.Password(), "***")
 		if len(tail) > 300 {
 			tail = "…" + tail[len(tail)-300:]
 		}

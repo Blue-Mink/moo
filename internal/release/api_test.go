@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"moo/internal/netguard"
 )
 
 const testTag = "9.9.9"
@@ -192,5 +194,13 @@ func TestProbeAPIBadAssetURL(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	netguard.SetTrustedOrigins(func() []netguard.Origin {
+		return []netguard.Origin{
+			{Scheme: "http", Host: "127.0.0.1"},
+			{Scheme: "http", Host: "localhost"},
+			{Scheme: "https", Host: "127.0.0.1"},
+			{Scheme: "https", Host: "localhost"},
+		}
+	})
 	os.Exit(m.Run())
 }

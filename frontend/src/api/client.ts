@@ -1433,7 +1433,7 @@ export interface MirrorHealth {
   next_probe?: string;
   /** 当前是否被「UI 不活跃」门控拉长（实际最慢 idle_gap_s）。 */
   idle_throttled?: boolean;
-  /** 不活跃时的最大间隔（秒，当前 900 = 15 分钟）。 */
+  /** 不活跃时的最大间隔（秒，issue #39：21600 = 6 小时）。 */
   idle_gap_s?: number;
   /** 2026-11-27 盲点 4b：本次 ?refresh=1 是否被服务端去重/节流（并发合并或
    *  距上次用户触发探测 <5s）。true = 本轮没有单独跑探测，last_probe 不会变。

@@ -8,7 +8,9 @@ package api
 // app.tgz → ui/images/icon_256.png 是构建工具生成的有效 PNG。
 //
 // 策略（只在前序所有图标来源全败后才调用）：
-//   - 只对「声明了 icon_url 且包体积已知且 ≤8MB」的应用尝试（不为图标拉大包）；
+//   - 只对「声明了 icon_url 且包体积已知且 ≤20MB」的应用尝试（不为图标拉大包）；
+//   - 后台预热与用户按需共用同一门槛（不再禁止预热走兜底；重复下载由
+//     warm_backoff 退避 + 成功图标落 7 天缓存负责）；
 //   - 下载与解压全程有上限（防压缩炸弹 / 内存放大）；
 //   - 依次尝试：根目录 ICON_256.PNG / ICON.PNG / … → app.tgz 内 ui/images/*；
 //   - 每个候选都过魔数校验（含单字节 UTF-8 污染修复），不合格跳过；
@@ -30,6 +32,7 @@ import (
 	"moo/internal/config"
 	"moo/internal/logagg"
 	"moo/internal/netguard"
+	"moo/internal/netx"
 	"moo/internal/source"
 )
 
@@ -59,19 +62,17 @@ func fpkIconScore(name string) (int, bool) {
 	return 0, false
 }
 
-// validIconBytes 返回可用图标字节（含单字节 UTF-8 污染修复）与 MIME。
+// validIconBytes 返回可用图标字节（含单字节 UTF-8 污染修复）与安全 MIME。
+// H-1：按字节派生 MIME，不再对认不出的内容兜底 image/png。
 func validIconBytes(b []byte) ([]byte, string, bool) {
 	if fixed := repairPngUTF8Mangle(b); fixed != nil {
 		return fixed, "image/png", true
 	}
-	if !looksLikeImage(b) {
+	mime, ok := imageMimeFromBytes(b)
+	if !ok {
 		return nil, "", false
 	}
-	ct := sniffImageMime(b)
-	if ct == "" {
-		ct = "image/png"
-	}
-	return b, ct, true
+	return b, mime, true
 }
 
 // extractFpkIcon 从 FPK 字节里取优先级最高的有效图标。
@@ -173,8 +174,8 @@ func extractFpkIcon(data []byte) ([]byte, string, bool) {
 
 // fetchReleaseOne 拉取单个候选（上限 max；含 Content-Length 预检）。
 func fetchReleaseOne(ctx context.Context, rawURL string, max int64) ([]byte, bool) {
-	if host, gerr := netguard.Public(rawURL); gerr != nil {
-		logagg.Default.Record("icon", host, "跳过（安全策略）%s: %v", rawURL, gerr)
+	if host, gerr := netguard.PublicTrusted(rawURL); gerr != nil {
+		logagg.Default.Record("icon", host, "跳过（安全策略）%s: %v", netx.RedactURL(rawURL), gerr)
 		return nil, false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -262,9 +263,9 @@ func (s *Server) fetchReleaseBytes(ctx context.Context, rawURL string, max int64
 }
 
 // fpkIconFallback 声明图标失败后的最后兜底：从发布包内取图标。
-// 门槛（避免为图标拉大包）：必须声明 icon_url、包体积已知且 ≤8MB。
-// fpkIconSem 限制同时进行的「为图标下包」数量：冷启动 warm 会并发探测，
-// 不限流时多张大包会同时占满上行（0.6.326）。
+// 门槛（避免为图标拉大包）：必须声明 icon_url、包体积已知且 ≤20MB。
+// fpkIconSem 限制同时进行的「为图标下包」数量：用户打开列表时多张卡
+// 可能同时补图标，不限流时多张大包会同时占满上行（0.6.326）。
 var fpkIconSem = make(chan struct{}, 2)
 
 // fpkIconCall 是一次「为图标下包」的共享结果（0.6.326 低风险项 #3）。
@@ -332,7 +333,7 @@ func (s *Server) fpkIconDownload(ctx context.Context, a *source.App, negKey stri
 	case <-ctx.Done():
 		return nil, "", false
 	}
-	log.Printf("[fpkicon] 尝试 %s@%s：size=%d dl=%s", a.Source, a.Name, a.SizeBytes, a.DownloadURL)
+	log.Printf("[fpkicon] 尝试 %s@%s：size=%d dl=%s", a.Source, a.Name, a.SizeBytes, netx.RedactURL(a.DownloadURL))
 	// 失败也记 30min 负缓存（独立键）：避免同一应用每轮都重下包。
 	st := s.iconStore()
 	if st.IsNegative(negKey) {
@@ -342,15 +343,16 @@ func (s *Server) fpkIconDownload(ctx context.Context, a *source.App, negKey stri
 	defer cancel()
 	data, ok := s.fetchReleaseBytes(cctx, a.DownloadURL, fpkIconMaxFPKBytes)
 	if !ok {
+		log.Printf("[fpkicon] 失败 %s@%s：下载失败（上限 %d B，未取得包体）", a.Source, a.Name, fpkIconMaxFPKBytes)
 		st.MarkNegative(negKey)
 		return nil, "", false
 	}
 	icon, ct, found := extractFpkIcon(data)
 	if !found {
-		log.Printf("[fpkicon] 失败 %s@%s：包内无有效图标（%d B）", a.Source, a.Name, len(data))
+		log.Printf("[fpkicon] 失败 %s@%s：下载 %d B，包内无有效图标", a.Source, a.Name, len(data))
 		st.MarkNegative(negKey)
 		return nil, "", false
 	}
-	log.Printf("[fpkicon] 成功 %s@%s：%s %d B", a.Source, a.Name, ct, len(icon))
+	log.Printf("[fpkicon] 成功 %s@%s：下载 %d B → %s %d B", a.Source, a.Name, len(data), ct, len(icon))
 	return icon, ct, true
 }

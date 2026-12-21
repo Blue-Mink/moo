@@ -3,7 +3,7 @@ import { probeTimingText, listSyncText, relPast, relFuture, manualProbePlan } fr
 
 // 2026-11-26 B-MIRROR-PROBE-VISIBILITY P1-2 / B-SRC-LISTSYNC 缺陷 1：
 // 「上次/下次 X 前 · 新增 N」文本口径。固定 now，断言确定性。
-// 反向验证：把 idle_throttled 分支删掉 → 「当前不活跃，最长 15 分钟」用例必红。
+// 反向验证：把 idle_throttled 分支删掉 → 「当前不活跃，最长 6 小时」用例必红。
 
 const now = new Date('2026-11-26T10:00:00+08:00').getTime();
 const at = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -28,7 +28,15 @@ describe('probeTiming（加速源测速时序文案）', () => {
     expect(t).not.toContain('不活跃');
   });
 
-  it('不活跃：显式标注最长拉长到 idle_gap_s', () => {
+  it('不活跃：显式标注最长拉长到 idle_gap_s（issue #39：6 小时）', () => {
+    const t = probeTimingText(
+      { last_probe: at(7 * 60_000), next_probe: inFuture(8 * 60_000), idle_throttled: true, idle_gap_s: 21600 },
+      now,
+    );
+    expect(t).toBe('上次测速 7 分钟前 · 下次约 8 分钟后（当前不活跃，最长 6 小时）');
+  });
+
+  it('不足整小时仍按分钟展示', () => {
     const t = probeTimingText(
       { last_probe: at(7 * 60_000), next_probe: inFuture(8 * 60_000), idle_throttled: true, idle_gap_s: 900 },
       now,

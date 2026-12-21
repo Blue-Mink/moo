@@ -4,7 +4,7 @@
 # 目的：把「本地跑的子集 ≠ CI 跑的」这种漂移钉住。入口固定三步、顺序固定：
 #   ① go vet ./...          静态检查（含 embed 包，依赖 web/dist）
 #   ② go test -shuffle=on  全量单测（-timeout 300s，TMPDIR=/tmp）
-#   ③ go test -race        并发敏感四包：api / pipeline / operation / task
+#   ③ go test -race ./...  全量竞态（P1-5，2026-12-21 起；原仅 api/pipeline/operation/task 四包）
 # 任一步非 0 立即退出非 0（set -e），后面的步骤不再跑 —— 失败原因就是第一个红。
 #
 # 用法：
@@ -30,7 +30,7 @@ done
 export TMPDIR="${TMPDIR:-/tmp}"
 export MOO_DATA="${MOO_DATA:-$(mktemp -d /tmp/moo-test-gate.XXXXXX)}"
 TIMEOUT="${MOO_TEST_TIMEOUT:-300s}"
-RACE_PKGS="./internal/api ./internal/pipeline ./internal/operation ./internal/task"
+RACE_PKGS="./..." # P1-5：全量 -race 纳入发版门（原四包子集）
 
 step() { printf '\n[test-gate] ==> %s\n' "$1"; }
 
@@ -49,7 +49,7 @@ go test -timeout "$TIMEOUT" -shuffle=on ./...
 if [ "$FAST" -eq 1 ]; then
   echo "[test-gate] --fast：跳过 go test -race"
 else
-  step "go test -race（api / pipeline / operation / task）"
+  step "go test -race ./...（全量竞态）"
   go test -race -timeout "$TIMEOUT" $RACE_PKGS
 fi
 

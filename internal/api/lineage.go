@@ -560,8 +560,8 @@ func (s *Server) applyForkParentFallback(a *AppInfo, srcRepo string, bareToSourc
 // 更新目标新），直接把更新目标改指上游源——无视 update_policy 三档。
 //
 // 跳过（平台/安装源权威优先）：
-//   - 平台跟踪应用（daemon sourceID 非空 或 source=official）——更新判定
-//     归 daemon 权威（0.6.257）；
+//   - 平台跟踪应用（platformUpdateAuthorityTracked：source=official，或非
+//     manualInstall 的 sourceID）——更新判定归 daemon 权威（0.6.257）；
 //   - 没有任何可用的上游源卡（UpstreamSource 空，即 Moo 未添加该 origin 源）；
 //   - 已装版本未知。
 //
@@ -594,7 +594,7 @@ func applyUpstreamCorrection(out []AppInfo, byName map[string]platform.Installed
 		if !c.Installed || c.UpstreamSource == "" || c.InstalledVersion == "" {
 			continue
 		}
-		if ia, ok := byName[c.AppName]; ok && (ia.SourceID != "" || ia.Source == "official") {
+		if ia, ok := byName[c.AppName]; ok && platformUpdateAuthorityTracked(ia) {
 			continue
 		}
 		// 0.6.593（用户实报：radarr@fnos-official 显示来自 fnos-store 的更新，

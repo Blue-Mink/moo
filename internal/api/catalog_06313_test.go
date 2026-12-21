@@ -4,7 +4,9 @@ package api
 // 配套文件：icon_06313_test.go（图标纯磁盘）、cmd/server/memlimit_06313_test.go。
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"moo/internal/platform"
 )
 
 // seedAppsBody 经 GET /api/apps handler（无 source 参数）预热 body 缓存，返回 ETag。
@@ -265,16 +269,26 @@ func TestCatalog_SWR_ConcurrentSingleflight_06313(t *testing.T) {
 			t.Fatalf("并发调用方 %d 应拿到含 demo 的有效目录", g)
 		}
 	}
-	s.catalogMu.Lock()
-	building := s.catalogBuilding
-	s.catalogMu.Unlock()
-	if building {
-		t.Fatal("并发读完成后 building 标志应回静")
+	// 0.6.686：stale+building 时并发调用方立即返回旧数据，不再等 done →
+	// 此时后台重建可能仍在途；building 标志应在重建收尾后回静（有上限等待）。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.catalogMu.Lock()
+		building := s.catalogBuilding
+		s.catalogMu.Unlock()
+		if !building {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("后台重建完成后 building 标志应回静")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-// TestCatalog_SWR_DoneTimeout_06313 F11：done channel 2s 等待上限——重建
-// 「永不完成」时超时返回旧数据，不阻塞请求。
+// TestCatalog_SWR_DoneTimeout_06313（0.6.686 更新）：过期 + 重建进行中 +
+// 已有旧切片 → **立即返回旧数据**（<500ms），不再等 catalogRebuildWait（2s）。
+// 重建「永不完成」也不阻塞请求（在途重建完成时照常原子换入新切片）。
 func TestCatalog_SWR_DoneTimeout_06313(t *testing.T) {
 	s := newCatalogTestServer(t)
 	s.catalogTTL = time.Hour
@@ -292,16 +306,79 @@ func TestCatalog_SWR_DoneTimeout_06313(t *testing.T) {
 	c2 := s.cachedCatalog("zh-CN")
 	elapsed := time.Since(start)
 	if i := indexDemo(c2); i < 0 || &c2[i] != oldPtr {
-		t.Fatal("等待超时应返回旧数据")
+		t.Fatal("stale+building 应立即返回旧数据")
 	}
-	if elapsed < 1500*time.Millisecond || elapsed > 5*time.Second {
-		t.Fatalf("等待超时应约 2s（catalogRebuildWait），实际 %s", elapsed)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("stale+building 应立即返回旧数据（<500ms），实际 %s", elapsed)
 	}
 
 	// 清理极端态（后续读取走正常同步重建）
 	s.invalidateCatalog()
 	if i := indexDemo(s.cachedCatalog("zh-CN")); i < 0 {
 		t.Fatal("清理后应能正常同步重建")
+	}
+}
+
+// TestCatalog_ListInstalled_TimeoutFallback_0686 0.6.686：ListInstalled 超时
+// 回退上一次成功快照（不拖 8s——测试临时缩短超时并恢复；已装标记不丢）。
+func TestCatalog_ListInstalled_TimeoutFallback_0686(t *testing.T) {
+	s := newCatalogTestServer(t)
+	s.catalogTTL = time.Hour
+
+	oldTimeout := catalogInstalledTimeout
+	defer func() { catalogInstalledTimeout = oldTimeout }()
+
+	// 第一次：成功，写入快照（demo 已装 9.9.9）
+	s.catalogListInstalledFn = func(context.Context) ([]platform.InstalledApp, error) {
+		return []platform.InstalledApp{{AppName: "demo", Name: "演示", Version: "9.9.9"}}, nil
+	}
+	c1 := s.cachedCatalog("zh-CN")
+	i1 := findDemo(t, c1)
+	if !c1[i1].Installed || c1[i1].InstalledVersion != "9.9.9" {
+		t.Fatalf("首次成功应标记 demo 已装 9.9.9: installed=%v ver=%q", c1[i1].Installed, c1[i1].InstalledVersion)
+	}
+
+	// 第二次：挂死（等 ctx 超时）→ 短超时后回退快照
+	catalogInstalledTimeout = 50 * time.Millisecond
+	s.catalogListInstalledFn = func(ctx context.Context) ([]platform.InstalledApp, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	s.invalidateCatalog()
+	start := time.Now()
+	c2 := s.cachedCatalog("zh-CN")
+	elapsed := time.Since(start)
+	if elapsed > time.Second {
+		t.Fatalf("超时应按缩短后的 50ms 返回，实际 %s", elapsed)
+	}
+	i2 := findDemo(t, c2)
+	if !c2[i2].Installed || c2[i2].InstalledVersion != "9.9.9" {
+		t.Fatalf("超时应回退快照保留已装标记: installed=%v ver=%q", c2[i2].Installed, c2[i2].InstalledVersion)
+	}
+
+	// 失败（非超时）同样回退快照
+	s.catalogListInstalledFn = func(context.Context) ([]platform.InstalledApp, error) {
+		return nil, errors.New("daemon boom")
+	}
+	s.invalidateCatalog()
+	c3 := s.cachedCatalog("zh-CN")
+	i3 := findDemo(t, c3)
+	if !c3[i3].Installed || c3[i3].InstalledVersion != "9.9.9" {
+		t.Fatalf("失败应回退快照保留已装标记: installed=%v ver=%q", c3[i3].Installed, c3[i3].InstalledVersion)
+	}
+
+	// 无快照 + 失败 → nil（目录仍返回源条目，不 panic）
+	empty := newCatalogTestServer(t)
+	empty.catalogListInstalledFn = func(context.Context) ([]platform.InstalledApp, error) {
+		return nil, errors.New("daemon boom")
+	}
+	c4 := empty.cachedCatalog("zh-CN")
+	i4 := findDemo(t, c4)
+	if c4[i4].Installed {
+		t.Fatal("无快照且失败时不应凭空标记已装")
+	}
+	if got := empty.catalogListInstalled(); got != nil {
+		t.Fatalf("无快照且失败应返回 nil，实际 %d 条", len(got))
 	}
 }
 

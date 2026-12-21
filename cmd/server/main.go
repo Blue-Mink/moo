@@ -209,8 +209,14 @@ func main() {
 	}
 	// 科学加速（0.6.206）：启动时恢复已保存的本机代理（GitHub 域名走代理）。
 	if cfg.ProxyEnabled && cfg.ProxyURL != "" {
-		netx.SetProxy(cfg.ProxyURL)
-		log.Printf("[accel] 科学加速已启用: %s", cfg.ProxyURL)
+		// M-1（2026-12-21）：代理 URL 不允许内嵌账号密码；历史配置含 userinfo
+		// 时停用并留提示（只打印脱敏地址），等设置页重新填写无凭据代理。
+		if verr := netx.Validate(cfg.ProxyURL); verr != nil {
+			log.Printf("[accel] 代理配置不合规，已停用: %v（地址 %s）", verr, netx.RedactURL(cfg.ProxyURL))
+		} else {
+			netx.SetProxy(cfg.ProxyURL)
+			log.Printf("[accel] 科学加速已启用: %s", netx.RedactURL(cfg.ProxyURL))
+		}
 	}
 
 	srcMgr := source.NewManager(cfg)
@@ -239,7 +245,7 @@ func main() {
 	}
 	eng := task.NewEngine(task.DetectAria2(cfg.Aria2Bin))
 	if eng.Aria2Bin != "" {
-		log.Printf("aria2 可用: %s（≥2MB 下载启用多连接）", eng.Aria2Bin)
+		log.Printf("aria2 可用: %s（≥2MB 下载经本机受保护出站代理启用多连接；失败自动回退内置单连接）", eng.Aria2Bin)
 	} else {
 		log.Printf("aria2 不可用，下载走内置单连接")
 	}

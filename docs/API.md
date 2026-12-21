@@ -2,7 +2,7 @@
 
 > 版本基线：**0.6.667**（2026-12-13）· 适用架构：fnOS x86_64 / arm64（Go 后端 + React 前端单二进制服务）
 >
-> 本文档覆盖 Moo 对外提供的全部 129 个 HTTP 端点，含请求/响应结构、SSE 事件协议、认证与安全模型、构建部署流程。文中不出现任何真实主机地址、凭据或令牌；示例一律使用占位符。
+> 本文档覆盖 Moo 对外提供的全部 133 个 HTTP 端点，含请求/响应结构、SSE 事件协议、认证与安全模型、构建部署流程。文中不出现任何真实主机地址、凭据或令牌；示例一律使用占位符。
 
 ---
 
@@ -52,11 +52,11 @@
 - `Content-Type: application/json`（POST/PUT 必须）；响应 `Accept-Encoding: gzip` 时 JSON 透明压缩（SSE 与二进制直通不压缩）。
 - 列表类大响应（如 `GET /api/apps`）带 **ETag**，支持 `If-None-Match` → `304` 协商缓存。
 
-### 1.3 端点统计（2026-12-17 按代码重算，共 129 条）
+### 1.3 端点统计（2026-12-21 按代码重算，共 133 条）
 
 | 域 | 数量 |
 |---|---|
-| 系统与状态 | 8 |
+| 系统与状态 | 12 |
 | 应用目录 | 6 |
 | 发现页推荐 | 2 |
 | 安装/更新/卸载/下载（SSE） | 12 |
@@ -74,7 +74,7 @@
 | 官方应用中心 | 12 |
 | KSpeeder 独立应用 | 2 |
 | 分享海报 | 6 |
-| **合计** | **129** |
+| **合计** | **133** |
 
 ### 1.4 上限与超时（2026-10-01 API 审计）
 
@@ -298,6 +298,44 @@ data: {"step":"install","progress":42,"message":"下载中…"}
 ```json
 {"version": "0.6.206", "platform": "fnos"}
 ```
+
+### 5.2.1 `GET /api/ui/activity`（可信通道，issue #39）
+```json
+{"ok": true}
+```
+Moo 页面可见期间每 5 分钟（及用户交互节流 45s）发送的 UI 活性心跳：仅刷新
+最近 UI 访问时间戳，不返回状态、不改配置。只接受面板网关可信通道；GET 不
+需要 `X-Moo-Admin`（手机 App 带自定义头的 POST 曾实测被网关 403）。
+`/api/status`、`/api/apps` 等后台轮询**不再**计入 UI 活性（此前任意 HTTP
+请求都会触活，导致挂机时预热/测速整夜运行）。
+
+### 5.2.2 `POST /api/csp-report`（公开，无鉴权；浏览器 CSP 上报）
+0.6.686 后续批次（P1-3）：接收浏览器 `Content-Security-Policy-Report-Only`
+的违规上报（同时支持 `application/csp-report` 旧式 `{"csp-report": {...}}`
+与 `application/reports+json` 数组）。**无鉴权、只写进程内存**：请求体上限
+16 KiB（超限 413）、每秒最多 100 条（超出静默丢弃并计数）、字段脱敏截断
+（URL 去 query/fragment/userinfo，控制字符清除）。成功 204；坏 JSON 或缺
+`csp-report` 400；Content-Type 非白名单 415。默认 CSP 的 `report-uri` 指向
+本端点（网关模式下为 `/app/moo/api/csp-report`）。策略的 `img-src` 放行
+`https:`/`http:` 方案源（README 外部徽章图如 shields.io 是既有直连行为，
+强制 CSP 不拦截它们；主动内容由 script-src/style-src/frame-src 等约束）。
+
+### 5.2.3 `GET /api/csp/reports`（requireAdmin）
+```json
+{"mode":"report-only","report_endpoint":"/app/moo/api/csp-report","total":3,"dropped":0,"by_directive":{"script-src-elem":3},"recent":[],"started_at":"2026-12-21T09:00:00Z","last_at":"2026-12-21T09:01:00Z"}
+```
+CSP 上报的只读统计（进程内，重启归零）：`total`/`dropped`、按 directive 聚合
+（维度上限 60，超出归并 `(other)`）、最近 100 条脱敏条目。`mode` 在环境变量
+`MOO_CSP_ENFORCE=1` 或配置 `csp_enforce=true` 时为 `enforce`（两者任一即可；
+显式 `MOO_CSP_ENFORCE=0` 优先于配置，压回 report-only）。
+
+### 5.2.4 `GET /api/aria2/stats`（requireAdmin）
+```json
+{"aria2_available":true,"aria2_conn":16,"min_aria2_bytes":2097152,"attempts":2,"success":1,"failed":1,"fallbacks":1,"last_fallback":"aria2 退出码 …","egress_protected":true,"egress":{"http_ok":12,"http_fail":1,"connect_ok":4,"connect_denied":0,"auth_denied":0,"method_denied":0}}
+```
+0.6.686 后续批次（P1-4）：aria2 受保护出站代理观测（进程内累计）：aria2
+尝试/成功/失败/回退计数与最近回退原因（脱敏截断），以及本机 egress 代理的
+放行/拒绝统计（HTTP 成功/失败、CONNECT 成功/拒绝、认证拒绝、方法拒绝）。
 
 ### 5.3 `GET /api/about`（公开）
 关于信息（版本、构建时间、许可等）。

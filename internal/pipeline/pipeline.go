@@ -510,6 +510,7 @@ func (p *Pipeline) ensureFpk(ctx context.Context, app *source.App, progress Prog
 	var lastPct float64
 	err := p.Engine.Download(ctx, task.DownloadOpts{
 		DestPath:   dst,
+		AllowAria2: true, // 经本机受保护 egress 代理走 aria2 多连接；失败自动回退单连接
 		Candidates: cands,
 		SizeBytes:  sizeBytes,
 		Progress: func(done, size int64) {

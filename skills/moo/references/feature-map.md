@@ -150,3 +150,14 @@ Note: only amd64; probe goes through the mirror chain; **release repo must be pu
 | Status / about | `GET /api/status`, `GET /api/about` |
 | appcenter daemon reachable? | `GET /api/daemon/status` |
 | Icon cache generation | `GET /api/icons/version` |
+
+## CSP Reporting & Egress Observability (0.6.686+)
+
+| Feature | Endpoints |
+|---|---|
+| CSP Report-Only violation intake (public, memory-only, 16KiB/rate capped, sanitized) | `POST /api/csp-report` |
+| CSP report stats / recent sanitized entries (admin) | `GET /api/csp/reports` |
+| aria2 protected-proxy & fallback counters (admin) | `GET /api/aria2/stats` |
+
+Enforce switch: `MOO_CSP_ENFORCE=1` env or config `csp_enforce=true` (env `=0` overrides).
+Default remains Report-Only. `img-src` allows `https:`/`http:` so external README badges still load.

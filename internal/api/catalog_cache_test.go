@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"moo/internal/config"
+	"moo/internal/platform"
 	"moo/internal/source"
 )
 
@@ -26,7 +28,12 @@ func newCatalogTestServer(t *testing.T) *Server {
 	if _, err := m.AddSource("tst", ts.URL+"/fnpack.json"); err != nil {
 		t.Fatalf("AddSource: %v", err)
 	}
-	return &Server{Src: m, Cfg: cfg}
+	s := &Server{Src: m, Cfg: cfg}
+	// 单测隔离宿主 daemon socket（trim_app_center 慢时免得每个目录测试等 5s）。
+	s.catalogListInstalledFn = func(context.Context) ([]platform.InstalledApp, error) {
+		return nil, nil
+	}
+	return s
 }
 
 // findDemo 在目录里按 AppName 定位 demo 条目（目录可能并入本地 FPK 索引

@@ -182,11 +182,11 @@ func (s *Server) fetchAboutFile(ctx context.Context, name string) (string, error
 	// 清单地址是管理员配置的信任面；仍与推荐清单同口径过 netguard，
 	// 指向内网需显式开 source_list_allow_private（本地 Gitea 测试用）。
 	if !s.cfg().SourceListAllowPrivate {
-		if host, err := netguard.Public(u); err != nil {
+		if host, err := netguard.PublicTrusted(u); err != nil {
 			return "", fmt.Errorf("%s 被安全策略拒绝（%s）: %w", name, host, err)
 		}
 	}
-	client := &http.Client{}
+	client := netguard.NewClient(0)
 	var lastErr error
 	for _, cand := range recoListCandidates(u, s.Mirrors) {
 		cctx, cancel := context.WithTimeout(ctx, aboutCandidateTimeout)

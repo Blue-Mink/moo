@@ -15,10 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"moo/internal/config"
+	"moo/internal/netguard"
 	"moo/internal/notify"
 )
 
@@ -101,7 +103,13 @@ type mirrorMonitor struct {
 	userMu        sync.Mutex
 	userProbeDone chan struct{} // 非 nil = 一轮用户触发探测在进行（single-flight 门闩）
 	lastUserProbe time.Time     // 上次用户触发**强制**探测的起始时刻（5s 最小间隔判据）
+	// issue #39 纯收益版：空闲档探针开关。仅后台空闲轮次（uiInactive）置 true 用
+	// 轻量载荷；活跃/用户触发保持 false（原精度，体验不变）。atomic 免数据竞争。
+	idleProbe atomic.Bool
 }
+
+// setIdleProbe 切换探针档位（仅 mirrorProbeLoopGh/Dk 空闲轮次临时开，完事复位）。
+func (m *mirrorMonitor) setIdleProbe(v bool) { m.idleProbe.Store(v) }
 
 // setGhIncludeDirect 设置「智能选源包含直连」开关（0.6.321 F7）。
 func (m *mirrorMonitor) setGhIncludeDirect(v bool) {
@@ -118,8 +126,9 @@ func newMirrorMonitor() *mirrorMonitor {
 func NewMirrorMonitor() *mirrorMonitor { return newMirrorMonitor() }
 
 // ghProbeAssets 吞吐测速用的固定大文件（pinned release 资产，永不过期）。
-// 探测只读前 2MB（10s 上限）——镜像可能忽略 Range 而发整份文件，
-// 读完即主动截断，每次探测每镜像浪费不超过几 MB 带宽。
+// issue #39 纯收益版：活跃探测保持原精度（10s 内读前 2MB，1.5MB 门槛）；
+// 仅空闲轮次（uiInactive）用轻量档（512KB Range / 8s）。镜像可能忽略 Range
+// 而发整份文件，读完即主动截断。
 //
 // 0.6.333 F3：首位改为 Moo 自有 release 资产（4.98MB，实测直连与各代理均
 // 200）——第三方 pinned 资产（ollama 等）一旦被上游下线/移动，全部镜像会
@@ -129,7 +138,7 @@ func NewMirrorMonitor() *mirrorMonitor { return newMirrorMonitor() }
 // （11.1MB）。GitHub 会给每一次测速请求记一次 release asset download——原来拿
 // 0.6.325 的 x86 FPK 当探针，实测把它灌到 41 万次（占 moo 应用累计 95%，
 // 且 2026-11-06 仍以 125~275 次/分钟增长）。换成非 .fpk 资产后测速语义完全
-// 不变（同样读前 2MB 即断），但不再进入任何应用的下载量统计。
+// 不变（读完上限即断），但不再进入任何应用的下载量统计。
 //
 // ⚠️ 新增探针资产不得使用 .fpk（internal/api/mirrors_probe_511_test.go 会拦）。
 var ghProbeAssets = []string{
@@ -148,15 +157,21 @@ var ghProbeAssetsConversun = []string{
 
 const ghProbeConversunMinBytes = 8 * 1024 // 小文件资产：读到 8KB 即可证明代理链路可用
 
+// issue #39 纯收益版：
+//   - 活跃（页面打开/用户触发）沿用原精度：10s 内读满 1.5MB（≈150KB/s）、
+//     不带 Range，镜像测速排名与下载速度与 0.6.685 一致（不影响体验）。
+//   - 仅空闲轮次（uiInactive：>30min 无真实页面）用轻量档：512KB Range +
+//     8s 内 ≥256KB 且 ≥96KB/s；没人看时只刷新健康度，流量 ~22MB→~5.5MB/轮。
 const (
-	ghProbeMaxBytes = 2 * 1024 * 1024 // 读够即止
-	// 门槛 = 10s 内读满 1.5MB（≈150KB/s）。旧值 512KB（≈51KB/s）只够证明
-	// 「链路通」，挡不住「能连但下不完」：实测某 CDN 节点 61KB/s 被判 ok 并
-	// 进入下载候选，5MB 的 FPK 要 85s 才下完，用户看到的是进度条爬行或超时
-	// 失败。FPK 普遍 5–50MB，低于 150KB/s 在现代宽带上属于不可用档。
+	ghProbeMaxBytes    = 2 * 1024 * 1024
 	ghProbeMinBytes    = 1536 * 1024
 	ghProbeReadTimeout = 10 * time.Second
-	// ghProbeBatchSize 单批并发探测数（0.6.526）：全部源同时拉 2MB 会把出口
+	// 空闲小载荷档（仅 idleProbe=true 生效）
+	ghProbeIdleMaxBytes    = 512 * 1024
+	ghProbeIdleMinBytes    = 256 * 1024
+	ghProbeIdleMinSpeedBPS = 96 * 1024
+	ghProbeIdleReadTimeout = 8 * time.Second
+	// ghProbeBatchSize 单批并发探测数（0.6.526）：全部源同时拉探针会把出口
 	// 带宽打满、排名每轮翻转（详见 probeGh 注释）；批内并发、批间串行。
 	ghProbeBatchSize = 8
 )
@@ -214,6 +229,7 @@ func ghProbeURL(opt config.MirrorOption, asset string) string {
 
 // probeGhOne 探测单个 GitHub 加速源（0.6.333：从 probeGh 内闭包抽出为方法，
 // 便于用 httptest 直测 429/404/慢 等分支）。返回该源的 MirrorStat。
+// issue #39：负载/时间上限已提为包级常量（见 ghProbeMaxBytes 注释）。
 func (m *mirrorMonitor) probeGhOne(ctx context.Context, opt config.MirrorOption) MirrorStat {
 	// 0.6.321 F6：失败带原因短语（面板状态列展示；旧前端忽略可选字段）
 	fail := func(reason string) MirrorStat {
@@ -224,11 +240,19 @@ func (m *mirrorMonitor) probeGhOne(ctx context.Context, opt config.MirrorOption)
 	limited := func(reason string) MirrorStat {
 		return MirrorStat{Key: opt.Key, Label: opt.Label, Status: "limited", Error: reason}
 	}
-	assets, minBytes := ghProbeAssets, int64(ghProbeMinBytes)
-	if opt.Key == "conversun" {
-		assets, minBytes = ghProbeAssetsConversun, ghProbeConversunMinBytes
+	idle := m != nil && m.idleProbe.Load()
+	maxBytes, timeout := int64(ghProbeMaxBytes), ghProbeReadTimeout
+	minBytes, minBPS := int64(ghProbeMinBytes), int64(0)
+	if idle {
+		maxBytes, timeout = ghProbeIdleMaxBytes, ghProbeIdleReadTimeout
+		minBytes, minBPS = ghProbeIdleMinBytes, ghProbeIdleMinSpeedBPS
 	}
-	pctx, pcancel := context.WithTimeout(ctx, ghProbeReadTimeout)
+	assets := ghProbeAssets
+	if opt.Key == "conversun" {
+		// 小文件资产（~80KB）：只要求读满 8KB 证明链路，不用速度下限误杀。
+		assets, minBytes, minBPS = ghProbeAssetsConversun, ghProbeConversunMinBytes, 0
+	}
+	pctx, pcancel := context.WithTimeout(ctx, timeout)
 	defer pcancel()
 	for _, asset := range assets {
 		start := time.Now()
@@ -236,7 +260,11 @@ func (m *mirrorMonitor) probeGhOne(ctx context.Context, opt config.MirrorOption)
 		if err != nil {
 			return fail(shortNetErr(err))
 		}
-		resp, err := http.DefaultClient.Do(req)
+		if idle {
+			// 空闲档才带 Range（活跃保持原请求形态与精度）。
+			req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", maxBytes-1))
+		}
+		resp, err := probeHTTPClient.Do(req)
 		if err != nil {
 			return fail(shortNetErr(err))
 		}
@@ -267,9 +295,13 @@ func (m *mirrorMonitor) probeGhOne(ctx context.Context, opt config.MirrorOption)
 		}
 		ttfb := time.Now()
 		var read int64
-		buf := make([]byte, 256*1024)
-		for read < ghProbeMaxBytes {
-			n, rerr := resp.Body.Read(buf)
+		buf := make([]byte, 64*1024)
+		for read < maxBytes {
+			chunk := buf
+			if rem := int(maxBytes - read); rem < len(chunk) {
+				chunk = buf[:rem]
+			}
+			n, rerr := resp.Body.Read(chunk)
 			if n > 0 {
 				read += int64(n)
 			}
@@ -280,22 +312,31 @@ func (m *mirrorMonitor) probeGhOne(ctx context.Context, opt config.MirrorOption)
 		resp.Body.Close() // 主动截断（镜像可能发整份文件）
 		elapsed := time.Since(start)
 		st := MirrorStat{Key: opt.Key, Label: opt.Label, Status: "fail"}
-		if read >= minBytes && elapsed > 0 {
+		bpsNow := int64(0)
+		if elapsed > 0 {
+			bpsNow = read * int64(time.Second) / int64(elapsed)
+		}
+		if read >= minBytes && elapsed > 0 && (minBPS == 0 || bpsNow >= minBPS) {
 			st.Status = "ok"
 			st.LatencyMS = ttfb.Sub(start).Milliseconds() // 首字节延迟
-			st.SpeedBPS = read * int64(time.Second) / int64(elapsed)
+			st.SpeedBPS = bpsNow
 		} else {
 			// 失败原因带上实测吞吐：面板只看「慢」无从判断是 5KB/s 还是
 			// 140KB/s，带速率后用户能自己决定要不要手选它兜底。
-			bps := int64(0)
-			if elapsed > 0 {
-				bps = read * int64(time.Second) / int64(elapsed)
+			bps := bpsNow
+			if bps > 0 {
 				st.SpeedBPS = bps // 供无达标源时的兜底排序（见 fallbackSpeedKeys）
 			}
-			floor := minBytes >> 10 / int64(ghProbeReadTimeout/time.Second)
+			floor := minBPS >> 10
+			if floor == 0 {
+				floor = (minBytes >> 10) / int64(timeout/time.Second)
+				if floor <= 0 {
+					floor = 64 // conversun 小文件门槛提示用
+				}
+			}
 			if elapsed >= time.Second {
 				st.Error = fmt.Sprintf("慢（%d 秒读 %dKB ≈ %dKB/s < %dKB/s 门槛）",
-					int(ghProbeReadTimeout/time.Second), read>>10, bps>>10, floor)
+					int(timeout/time.Second), read>>10, bps>>10, floor)
 			} else {
 				// 短时间内就断流：报「读到多少就没了」比报瞬时速率有用
 				st.Error = fmt.Sprintf("慢（中途断流，仅读 %dKB < %dKB 门槛）", read>>10, minBytes>>10)
@@ -360,7 +401,7 @@ func (m *mirrorMonitor) bumpGhFail(st *MirrorStat) {
 }
 
 // probeGh GitHub 加速组测速（0.6.148 从 ensureFresh 拆出）：并发探测全部 gh
-// 镜像（读前 2MB 测 MB/s），更新 ghStats/ghFails/lastProbeGh。
+// 镜像（活跃档读前 2MB、空闲档 512KB 测吞吐），更新 ghStats/ghFails/lastProbeGh。
 // 后台间隔由 mirrorProbeLoopGh 按配置（gh_probe_hours/minutes）驱动。
 func (m *mirrorMonitor) probeGh() {
 	// 0.6.321 F7：「智能选源包含直连」开启（默认关=零行为变化）时追加合成
@@ -449,7 +490,7 @@ func (m *mirrorMonitor) ghStatsSnapshot() []MirrorStat {
 }
 
 // probeDk Docker 镜像组探测（0.6.148 从 ensureFresh 拆出）：registry 可达性
-// + 吞吐测速（拉 library/nginx 首层读前 1MB），更新 dkStats/dkFails/lastProbeDk。
+// + 吞吐测速（拉 library/nginx 首层：活跃档 1MB、空闲档 256KB），更新 dkStats/dkFails/lastProbeDk。
 // 后台间隔由 mirrorProbeLoopDk 按配置（dk_probe_hours/minutes）驱动。
 func (m *mirrorMonitor) probeDk() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -458,7 +499,7 @@ func (m *mirrorMonitor) probeDk() {
 	dk := make(chan mirrorProbeRes, 32)
 
 	dkProbe := func(ch chan mirrorProbeRes, opt config.MirrorOption) {
-		base, client := opt.URL, http.DefaultClient
+		base, client := opt.URL, probeHTTPClient
 		if opt.Key == "kspeeder" {
 			base = "https://" + config.KSpeederLocalAddr + "/"
 			client = dkLocalClient
@@ -478,7 +519,7 @@ func (m *mirrorMonitor) probeDk() {
 			st.Status = "ok"
 			st.LatencyMS = lat
 			// 测速失败（403 / 不代理 Docker Hub / 太慢）只影响速度列，不改可达判定
-			st.SpeedBPS = dkSpeedProbe(ctx, base, client)
+			st.SpeedBPS = dkSpeedProbeMode(ctx, base, client, m != nil && m.idleProbe.Load())
 		}
 		ch <- mirrorProbeRes{opt.Key, st}
 	}
@@ -530,6 +571,9 @@ func (m *mirrorMonitor) probeDk() {
 // 的组各探一次。0.6.148 起后台循环保留给 probeGh/probeDk 独立间隔驱动
 // （mirrorProbeLoopGh/Dk，间隔可配置），此处只防按需调用时的重复全量探测。
 func (m *mirrorMonitor) ensureFresh(force bool) {
+	// 按需/用户触发一律用原精度档（idleProbe=false），避免并发撞上后台空闲轮次时
+	// 拿到降精度结果。
+	m.setIdleProbe(false)
 	m.mu.Lock()
 	ghFresh := time.Since(m.lastProbeGh) < mirrorCacheTTL
 	dkFresh := time.Since(m.lastProbeDk) < mirrorCacheTTL
@@ -545,7 +589,7 @@ func (m *mirrorMonitor) ensureFresh(force bool) {
 // mirrorUserProbeMinGap 用户触发强制探测的服务端最小间隔（2026-11-27 盲点 4b）。
 // 前端按钮有连点保护，但浏览器多标签 / 页面刷新 / curl 仍可能连发强制探测；
 // 一轮探测本身就要数秒，5s 内的重复强制探测对结果毫无增益，只会把出口带宽
-// 打满（probeGh 每轮要读每个源前 2MB）。
+// 打满（issue #39 起空闲轮次探针缩到 512KB；活跃/用户触发保持原精度）。
 const mirrorUserProbeMinGap = 5 * time.Second
 
 // ensureFreshUser 用户触发入口（面板「立即测速」/?refresh=1 专用）：在
@@ -587,6 +631,21 @@ func (m *mirrorMonitor) ensureFreshUser(force bool) (throttled bool) {
 	return false
 }
 
+// Docker 镜像探测流量常量（issue #39 纯收益版）。gh 探针常量见 ghProbeMaxBytes 块。
+// 活跃档保持原值（manifest 4MB + blob 1MB，精度不变）；空闲档才用
+// 256KB 小载荷（Range 优先）+ 6s 预算。
+const (
+	dkSpeedJSONMax  = 4 << 20
+	dkSpeedMaxBytes = 1 << 20
+	dkSpeedMinBytes = 256 << 10
+	dkSpeedTime     = 10 * time.Second
+	// 空闲小载荷档（仅 idleProbe=true 生效）
+	dkSpeedIdleJSONMax  = 256 << 10
+	dkSpeedIdleMaxBytes = 256 << 10
+	dkSpeedIdleMinBytes = 64 << 10
+	dkSpeedIdleTime     = 6 * time.Second
+)
+
 // dkWWWAuthRe WWW-Authenticate Bearer 参数解析（预编译）。
 var (
 	dkRealmRe = regexp.MustCompile(`realm="([^"]+)"`)
@@ -597,6 +656,10 @@ var (
 // dkLocalClient 本地 KSpeeder 引擎探测专用：自签名证书跳过校验。
 // 目标是 127.0.0.1 回环（仅本机进程可达，无外部 MITM 面），与 docker daemon
 // 对 127.0.0.1:port insecure-registry 的处理等效（同 New Store 做法）。
+// probeHTTPClient 镜像/Docker 探测专用安全 client（连接层 + 重定向严格校验；
+// 显式忽略环境代理；管理员登记的自建镜像 origin 仍可直连）。禁止回退 DefaultClient。
+var probeHTTPClient = netguard.NewClient(0)
+
 var dkLocalClient = &http.Client{
 	Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
@@ -617,21 +680,30 @@ func dkGet(ctx context.Context, rawURL string, extra map[string]string, client *
 		req.Header.Set(k, v)
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = probeHTTPClient
 	}
 	return client.Do(req)
 }
 
 // dkSpeedProbe 测 registry 镜像的拉层吞吐（字节/秒）：
 // manifest（401 时走 WWW-Authenticate 匿名 token 流程）→ 首个 layer digest →
-// blobs 读前 1MB 计时。任一步失败返回 0（前端显示「—」，不影响可达性判定）。
+// blobs 读前 1MB 计时（空闲档 256KB）。任一步失败返回 0（前端显示「—」，不影响可达性判定）。
 // 镜像不代理 Docker Hub（如纯 ghcr 源）或限速过慢同样得 0。
+//
+// issue #39 纯收益版：活跃档保持原精度（manifest 4MB + blob 1MB + 10s）；
+// 空闲轮次才用 JSON/blob 256KB（Range 优先）+ 6s 小载荷档，挂机一轮 8 源
+// 流量从 ~10–30MB 降到 ~2MB 量级。
 func dkSpeedProbe(ctx context.Context, base string, client *http.Client) int64 {
-	const (
-		maxBytes  = 1 * 1024 * 1024 // 读够即止（慢源 10s 内读不满则超时返回 0）
-		minBytes  = 256 * 1024      // 低于此量判未测出
-		speedTime = 10 * time.Second
-	)
+	return dkSpeedProbeMode(ctx, base, client, false)
+}
+
+// dkSpeedProbeMode idle=false（活跃/用户触发）用原精度常量；idle=true 用 256KB
+// 小载荷档（仅后台空闲轮次）。逻辑完全一致。
+func dkSpeedProbeMode(ctx context.Context, base string, client *http.Client, idle bool) int64 {
+	maxBytes, minBytes, maxJSON, speedTime := int64(dkSpeedMaxBytes), int64(dkSpeedMinBytes), int64(dkSpeedJSONMax), dkSpeedTime
+	if idle {
+		maxBytes, minBytes, maxJSON, speedTime = dkSpeedIdleMaxBytes, dkSpeedIdleMinBytes, dkSpeedIdleJSONMax, dkSpeedIdleTime
+	}
 	accept := "application/vnd.docker.distribution.manifest.v2+json, " +
 		"application/vnd.oci.image.manifest.v1+json, " +
 		"application/vnd.docker.distribution.manifest.list.v2+json, " +
@@ -672,7 +744,7 @@ func dkSpeedProbe(ctx context.Context, base string, client *http.Client) int64 {
 			Token       string `json:"token"`
 			AccessToken string `json:"access_token"`
 		}
-		tb, rerr := io.ReadAll(io.LimitReader(tr.Body, 1<<20))
+		tb, rerr := io.ReadAll(io.LimitReader(tr.Body, maxJSON))
 		_ = tr.Body.Close()
 		if rerr != nil || json.Unmarshal(tb, &tok) != nil {
 			return 0
@@ -693,7 +765,7 @@ func dkSpeedProbe(ctx context.Context, base string, client *http.Client) int64 {
 		_ = resp.Body.Close()
 		return 0
 	}
-	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxJSON))
 	_ = resp.Body.Close()
 	if rerr != nil {
 		return 0
@@ -705,14 +777,25 @@ func dkSpeedProbe(ctx context.Context, base string, client *http.Client) int64 {
 	}
 
 	t0 := time.Now()
-	bresp, err := dkGet(sctx, base+"v2/library/nginx/blobs/"+digest, h, client)
+	bh := map[string]string{}
+	for k, v := range h {
+		bh[k] = v
+	}
+	if idle {
+		bh["Range"] = fmt.Sprintf("bytes=0-%d", maxBytes-1)
+	}
+	bresp, err := dkGet(sctx, base+"v2/library/nginx/blobs/"+digest, bh, client)
 	if err != nil {
 		return 0
 	}
 	var read int64
-	buf := make([]byte, 256*1024)
+	buf := make([]byte, 64*1024)
 	for read < maxBytes {
-		n, rerr := bresp.Body.Read(buf)
+		chunk := buf
+		if rem := int(maxBytes - read); rem < len(chunk) {
+			chunk = buf[:rem]
+		}
+		n, rerr := bresp.Body.Read(chunk)
 		if n > 0 {
 			read += int64(n)
 		}
@@ -753,7 +836,7 @@ func dkLayerDigest(ctx context.Context, base string, h map[string]string, body [
 	if err != nil {
 		return "", false
 	}
-	b2, rerr := io.ReadAll(io.LimitReader(r2.Body, 4<<20))
+	b2, rerr := io.ReadAll(io.LimitReader(r2.Body, dkSpeedJSONMax))
 	_ = r2.Body.Close()
 	if rerr != nil {
 		return "", false
@@ -883,7 +966,10 @@ func (s *Server) mirrorProbeLoopGh(ctx context.Context) {
 		}
 		s.applyMirrorProbeFlags()
 		tProbe := time.Now()
+		// issue #39 纯收益版：仅空闲（无真实页面）轮次用小载荷档；活跃保持原精度。
+		s.Mirrors.setIdleProbe(s.uiInactive())
 		s.Mirrors.probeGh()
+		s.Mirrors.setIdleProbe(false)
 		s.lastProbeGh.Store(time.Now().Unix())
 		// 0.6.187：每齿轮周期评估优选切换（生效源变化 → 通知，30min 冷却防抖）
 		active, _ := s.evaluateMirror(orAuto(cfgMirror(s)), "gh", s.Mirrors.gh())
@@ -913,7 +999,9 @@ func (s *Server) mirrorProbeLoopDk(ctx context.Context) {
 			continue
 		}
 		tProbe := time.Now()
+		s.Mirrors.setIdleProbe(s.uiInactive())
 		s.Mirrors.probeDk()
+		s.Mirrors.setIdleProbe(false)
 		s.lastProbeDk.Store(time.Now().Unix())
 		// 0.6.187：每齿轮周期评估优选切换（同 gh，独立组）
 		active, _ := s.evaluateMirror(orAuto(cfgDockerMirror(s)), "dk", s.Mirrors.dk())

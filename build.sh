@@ -48,7 +48,7 @@ mkdir -p "$BUILD_DIR/tmp"
 # 2026-11-27（FIX_0566_0578 批次 1 复核遗漏）：补上 Step 0.6 会重写的内嵌下架清单快照。
 # 此前只盯 changelog_current.json / snapshots.json，黑名单快照被重写时不进校验 →
 # MOO_RELEASE=1 也发现不了，产物会带 +dirty。
-GEN_TRACKED="internal/api/changelog_current.json internal/reco/snapshots.json internal/api/default_blacklist.json"
+GEN_TRACKED="internal/api/changelog_current.json internal/reco/snapshots.json internal/api/default_blacklist.json internal/api/csp_script_hash_gen.go"
 IS_GIT=0; DIRTY_BEFORE=""; GEN_HASH_BEFORE=""
 if command -v git >/dev/null 2>&1 && git -C "$SCRIPT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
     IS_GIT=1
@@ -171,6 +171,19 @@ if [ -d "$SCRIPT_DIR/frontend" ] && [ -f "$SCRIPT_DIR/frontend/package.json" ]; 
     info "前端构建完成"
 else
     warn "frontend/ 未就绪，跳过前端构建（web/ 使用现有产物或占位）"
+fi
+
+# ── Step 1.2: 生成 CSP 内联脚本哈希（0.6.686 后续批次 P1-3）───────────────
+# 从 frontend/index.html 的内联 <script> 生成 internal/api/csp_script_hash_gen.go；
+# 内容未变时字节不变（生成物入库）；改了内联脚本却漏提交重生成结果时，
+# Step 1.5 末尾的 GEN_HASH 校验会发现生成物变化（发布模式直接报错）。
+if [ -f "$SCRIPT_DIR/tools/gen_csp_hash.py" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        python3 "$SCRIPT_DIR/tools/gen_csp_hash.py" --out "$SCRIPT_DIR/internal/api/csp_script_hash_gen.go" \
+            || error "生成 CSP 内联脚本哈希失败（tools/gen_csp_hash.py）"
+    else
+        warn "python3 不可用，沿用既有 csp_script_hash_gen.go（index.html 改过会失配）"
+    fi
 fi
 
 # ── Step 1.5: 刷新固定推荐快照（0.6.314 C，构建期抓取；0.6.551 起改用显式开关）──

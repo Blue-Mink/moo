@@ -140,6 +140,13 @@ func (s *Server) officialRoutes(mux *http.ServeMux, store *officialStore) {
 			delete(st, "panel_base")
 			delete(st, "panel_base_source")
 		}
+		// L-1（2026-12-21 后续批次）：回环 TCP 调试通道（非面板网关）只保留
+		// 最小连接状态（authorized），不暴露授权范围/过期时间/加密开关/面板兜底
+		// 等运行元数据；仍保持 200，兼容本机脚本对连接状态的探测。
+		if !u.Trusted {
+			writeJSON(w, map[string]any{"authorized": st["authorized"], "can_admin": false})
+			return
+		}
 		writeJSON(w, st)
 	})
 	mux.HandleFunc("GET /api/official/authorize", s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +160,9 @@ func (s *Server) officialRoutes(mux *http.ServeMux, store *officialStore) {
 			writeErr(w, http.StatusBadRequest, serr)
 			return
 		}
-		urlStr, err := store.mgr.BeginAuthorizationAtScope(s.officialBrowserBase(r), scope)
+		base := s.officialBrowserBase(r)
+		s.recordCSPFrameOrigin(base) // P1-3：记录精确 origin 供 frame-src 白名单
+		urlStr, err := store.mgr.BeginAuthorizationAtScope(base, scope)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return

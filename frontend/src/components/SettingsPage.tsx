@@ -272,7 +272,7 @@ const MirrorHealthPanel: React.FC<{
   const limitedCount = rows.filter((r) => r.status === 'limited').length;
   const failCount = rows.filter((r) => r.status === 'fail').length;
   // 2026-11-26 B-MIRROR-PROBE-VISIBILITY P1-2：上次/下次测速时序
-  //（不活跃被拉长到 15 分钟时显式注明——降频不再隐形；门控阈值本身不改）。
+  //（不活跃被拉长到 6 小时时显式注明——降频不再隐形；门控阈值本身不改）。
   const timingText = probeTimingText(health);
   const tallyText = [
     limitedCount > 0 ? `${limitedCount} 限流` : '',

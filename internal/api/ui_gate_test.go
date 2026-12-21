@@ -41,25 +41,32 @@ func TestUIInactiveGate(t *testing.T) {
 	}
 }
 
-// TestUITouch_Middleware F6 接线验证：经 Handler 最外层 withUITouch 中间件
-// 的真实 HTTP 请求即触活（两通道均在 Handler(trust) 末端包了该中间件）；
-// pprof 走独立 listener（http.Serve(ln, nil)，不经过 Handler），结构上
-// 不可能触活——此处验证中间件本身的触活语义与恢复路径。
+// TestUITouch_Middleware issue #39 后的活性语义：只有页面入口/静态资源
+// 触活；/api/status、/api/apps 等 API 轮询不再触活（否则 Moo Mate / 看门狗
+// 等后台探针会把无人值守的 Moo 永久判为「UI 活跃」）。
 func TestUITouch_Middleware(t *testing.T) {
+	noop := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	for _, p := range []string{"/api/status", "/api/apps", "/api/ui/not-a-heartbeat"} {
+		s := &Server{StartedAt: time.Now().Add(-40 * time.Minute)}
+		if !s.uiInactive() {
+			t.Fatal("前提：40min 无访问应不活跃")
+		}
+		withUITouch(s, noop).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", p, nil))
+		if !s.uiInactive() {
+			t.Errorf("GET %s 不应触活 UI（后台探针不当作页面访问）", p)
+		}
+	}
+	for _, p := range []string{"/", "/index.html", "/app/moo/", "/app/moo/assets/index-abc.js", "/favicon.ico"} {
+		s := &Server{StartedAt: time.Now().Add(-40 * time.Minute)}
+		withUITouch(s, noop).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", p, nil))
+		if s.uiInactive() {
+			t.Errorf("GET %s 应触活 UI（页面入口/静态资源）", p)
+		}
+	}
+	// 非 GET/HEAD 即使路径命中静态资源也不触活（心跳走 handler 自己）。
 	s := &Server{StartedAt: time.Now().Add(-40 * time.Minute)}
+	withUITouch(s, noop).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil))
 	if !s.uiInactive() {
-		t.Fatal("前提：40min 无访问应不活跃")
-	}
-	h := withUITouch(s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/apps", nil))
-	if s.uiInactive() {
-		t.Error("经最外层中间件的请求后应立即触活（恢复路径）")
-	}
-	// 无请求不触活：时间推进后仍不活跃（对照：只有中间件能改 lastUIRequest）
-	s2 := &Server{StartedAt: time.Now().Add(-40 * time.Minute)}
-	h2 := withUITouch(s2, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	_ = h2
-	if !s2.uiInactive() {
-		t.Error("未发请求的 Server 应保持不活跃")
+		t.Error("POST / 不应触活")
 	}
 }

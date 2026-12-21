@@ -14,6 +14,7 @@ import (
 
 	"moo/internal/config"
 	"moo/internal/netguard"
+	"moo/internal/netx"
 	"moo/internal/reco"
 )
 
@@ -214,13 +215,13 @@ func (s *Server) fetchRecommendListOne(ctx context.Context, listURL string) (str
 	// 这里仍按源列表同一口径过 netguard：默认只允许公共地址，
 	// 需要指向内网时用既有开关 `SourceListAllowPrivate` 显式放开。
 	if !s.cfg().SourceListAllowPrivate {
-		if host, gerr := netguard.Public(listURL); gerr != nil {
+		if host, gerr := netguard.PublicTrusted(listURL); gerr != nil {
 			return "", fmt.Errorf("推荐清单地址被安全策略拒绝（%s）: %w", host, gerr)
 		}
 	}
 	// 候选顺序：0.6.380 起**镜像优先、直连最后**（见 recoListCandidates）。
 	candidates := recoListCandidates(listURL, s.Mirrors)
-	client := &http.Client{}
+	client := netguard.NewClient(0)
 	var lastErr error
 	for _, c := range candidates {
 		cctx, cancel := context.WithTimeout(ctx, recoCandidateTimeout)
@@ -322,7 +323,7 @@ func (s *Server) refreshRecommendList(ctx context.Context) ([]recommendEntry, bo
 		}
 		err = fmt.Errorf("清单解析为空")
 	}
-	log.Printf("[reco] 推荐清单拉取失败（沿用旧值/内嵌兜底）: %v", err)
+	log.Printf("[reco] 推荐清单拉取失败（沿用旧值/内嵌兜底）: %s", netx.RedactText(err.Error()))
 	s.recoMu.Lock()
 	stale, staleURL := s.recoEntries, s.recoURL
 	s.recoMu.Unlock()

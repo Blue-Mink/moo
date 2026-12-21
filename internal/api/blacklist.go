@@ -21,6 +21,7 @@ import (
 
 	"moo/internal/config"
 	"moo/internal/netguard"
+	"moo/internal/netx"
 )
 
 // 2026-11-22（用户令）：远端「下架黑名单」——开发者维护的一份 JSON 清单，
@@ -432,7 +433,7 @@ func blacklistCandidateAllowed(cfg *config.Config, candidate string) error {
 	if cfg != nil && cfg.SourceListAllowPrivate {
 		return nil
 	}
-	host, err := netguard.Public(candidate)
+	host, err := netguard.PublicTrusted(candidate)
 	if err != nil {
 		return fmt.Errorf("黑名单地址被安全策略拒绝（%s）: %w", host, err)
 	}
@@ -445,7 +446,7 @@ func (s *Server) fetchBlacklistOne(ctx context.Context, listURL string) (string,
 	if err := blacklistCandidateAllowed(s.cfg(), listURL); err != nil {
 		return "", err
 	}
-	client := &http.Client{}
+	client := netguard.NewClient(0)
 	var lastErr error
 	for _, c := range recoListCandidates(listURL, s.Mirrors) {
 		// 镜像前缀候选同样要过安全策略：镜像清单本身无签名，被篡改时不能
@@ -571,7 +572,7 @@ func (s *Server) refreshBlacklistInto(ctx context.Context, st *blacklistState, u
 		}
 		cur := st.entries
 		st.mu.Unlock()
-		log.Printf("[blacklist] 拉取失败（沿用 last-known-good / 空清单 fail-open）: %v", err)
+		log.Printf("[blacklist] 拉取失败（沿用 last-known-good / 空清单 fail-open）: %s", netx.RedactText(err.Error()))
 		return cur, false, err
 	}
 	st.mu.Lock()

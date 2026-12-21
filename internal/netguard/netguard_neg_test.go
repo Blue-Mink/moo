@@ -29,7 +29,7 @@ func TestPublicDNSNegTTL(t *testing.T) {
 		dnsLookup, negTTL = origLookup, origTTL
 		resetNegCache()
 	}()
-	SetRebuilder(nil)
+	SetTrustedOrigins(nil)
 
 	_, err1 := Public("https://neg-host-a.invalid/x")
 	if err1 == nil {
@@ -74,7 +74,7 @@ func TestPublicSuccessNotCached(t *testing.T) {
 		dnsLookup = origLookup
 		resetNegCache()
 	}()
-	SetRebuilder(nil)
+	SetTrustedOrigins(nil)
 	for i := 0; i < 3; i++ {
 		if _, err := Public("https://example.com/x"); err != nil {
 			t.Fatalf("公共 IP 应放行: %v", err)
@@ -96,7 +96,7 @@ func TestPublicInternalIPNotCached(t *testing.T) {
 		dnsLookup = origLookup
 		resetNegCache()
 	}()
-	SetRebuilder(nil)
+	SetTrustedOrigins(nil)
 	_, err := Public("https://internal-host.example/x")
 	if err == nil {
 		t.Fatal("解析到内网地址应拒绝")

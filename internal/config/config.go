@@ -224,6 +224,10 @@ type Config struct {
 	// → 已按「未设置」处理；设置页据此提示用户重填，而不是静默失效。
 	SecretDecryptFailed bool   `json:"-"`
 	PanelBaseURL        string `json:"panel_base_url,omitempty"`
+	// CSPEnforce（0.6.686 P1）：完整 CSP 强制开关。false/缺省 = Report-Only
+	// （观察阶段，只上报不拦截）；true = 以强制 Content-Security-Policy 下发。
+	// 环境变量 MOO_CSP_ENFORCE=1/0 优先于本字段（部署脚本/隔离实例 A/B 用）。
+	CSPEnforce bool `json:"csp_enforce,omitempty"`
 	// 设置备份目录（config.json 全量快照的存放位置；空 = 本机应用数据目录下 backups/）。
 	// 可选 /volN 下共享目录 = 外部存储，手机/电脑可同步备份走。
 	BackupDir string `json:"backup_dir,omitempty"`

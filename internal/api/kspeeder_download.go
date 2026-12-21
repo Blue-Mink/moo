@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"moo/internal/config"
+	"moo/internal/netguard"
 )
 
 // 0.6.524（用户令）：KSpeeder 安装包不再依赖应用源目录，改读远端清单
@@ -196,7 +197,7 @@ func (s *Server) downloadKSOne(ctx context.Context, u, tmp string, size int64, p
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := netguard.NewClient(0).Do(req)
 	if err != nil {
 		return err
 	}

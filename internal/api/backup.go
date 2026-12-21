@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"moo/internal/config"
+	"moo/internal/netx"
 	"moo/internal/notify"
 )
 
@@ -97,6 +98,20 @@ func (s *Server) backupIntervalDaysOf() int {
 func (s *Server) maskedConfigForBackup() config.Config {
 	snap := *s.cfg()
 	snap.PanelPassword = ""
+	// M-1（2026-12-21）：备份统一脱敏 URL 字段——去掉内嵌凭据（userinfo）、
+	// 掩码敏感 query；先复制切片再改，绝不改到 live 配置（0.6.215 别名教训）。
+	snap.ProxyURL = netx.RedactURL(snap.ProxyURL)
+	snap.CustomGitHubMirror = netx.RedactURL(snap.CustomGitHubMirror)
+	snap.CustomDockerMirror = netx.RedactURL(snap.CustomDockerMirror)
+	snap.SourceListURL = netx.RedactURL(snap.SourceListURL)
+	snap.ListBaseURL = netx.RedactURL(snap.ListBaseURL)
+	snap.RecommendListURL = netx.RedactURL(snap.RecommendListURL)
+	snap.AboutListsURL = netx.RedactURL(snap.AboutListsURL)
+	snap.SelfUpdateBase = netx.RedactURL(snap.SelfUpdateBase)
+	snap.Sources = append([]config.SourceRef(nil), s.cfg().Sources...)
+	for i := range snap.Sources {
+		snap.Sources[i].URL = netx.RedactURL(snap.Sources[i].URL)
+	}
 	// 0.6.215 修复（潜伏自 0.6.144 的别名 bug）：snap := *s.Cfg 的 NotifyChannels
 	// 与 live 共享底层数组，直接在 snap 上写掩码值会把 live 内存中的渠道凭据
 	// 就地改成 **** 掩码——之后任何一次 config 落盘都会把掩码写进磁盘，

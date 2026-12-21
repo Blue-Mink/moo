@@ -17,16 +17,28 @@ import (
 	"moo/internal/source"
 )
 
-// catalogRebuildWait 0.6.313 B4/F11：重建进行中时并发请求的等待上限——
-// 超时也返回旧数据，绝不阻塞请求（重建本身不受影响，完成后自然换上新数据）。
+// catalogRebuildWait 0.6.313 B4/F11：重建进行中且**无旧数据**（刚失效/首次）
+// 时并发请求的等待上限——超时也返回旧数据（或自行重建），绝不无限阻塞请求
+// （重建本身不受影响，完成后自然换上新数据）。
+// 0.6.686：过期 + 重建中 + 有旧数据时不再等待（立即返回旧数据，见 cachedCatalog）。
 const catalogRebuildWait = 2 * time.Second
+
+// catalogListInstalledFunc 是 0.6.686 的单测缝类型：生产由 Server 字段为空时
+// 回落到 platform.ListInstalled；测试可注入空 daemon，避免依赖宿主 socket。
+type catalogListInstalledFunc func(context.Context) ([]platform.InstalledApp, error)
+
+// 短超时上限——实测 trim_app_center /rpc/v1/app/installed 固定约 5s，
+// 8s 既有余量又能挡住挂死；超时/失败回退上一次成功快照（测试可缩短）。
+var catalogInstalledTimeout = 8 * time.Second
 
 // cachedCatalog 返回目录缓存（共享只读切片）。
 // 0.6.313 B4/F11：锁内只判新鲜度；重建在锁外（singleflight：原子标志 +
 // done channel，无第三方库）+ stale-while-revalidate：
 //   - 新鲜（TTL 内，默认 60s，env MOO_CATALOG_TTL 可覆盖）→ 返回缓存；
 //   - 过期且有旧数据 → **立即返回旧数据**（不阻塞），锁外触发后台重建；
-//     并发调用方等 done channel（等待上限 2s，超时也返回旧数据不阻塞）；
+//     重建进行中（catalogBuilding=true）且已有旧数据时调用方同样**立即返回
+//     旧数据**，不等 done（0.6.686：实测重建约 5s，等待曾拖慢 /api/dedup 等）；
+//     仅在无旧数据（stale==nil，刚失效/首次）时方等 done（上限 2s）；
 //   - 过期且 catalogData==nil（刚失效）→ 同步重建（失效后无旧数据可给，
 //     保安装/更新/档位切换反馈即时）。
 //
@@ -45,7 +57,14 @@ func (s *Server) cachedCatalog(l string) []AppInfo {
 	}
 	stale := s.catalogData
 	if s.catalogBuilding {
-		// 重建已在进行（SWR 后台或同步路径）：有上限等待
+		// 0.6.686：已有旧切片 → 立即返回旧数据，不再等 catalogRebuildWait
+		// （重建约 5s，等待会把首屏 /api/dedup 等请求白拖 2s）。
+		// 单飞/锁不变：在途重建（catalogRebuildDone）照常在锁外完成并原子换入。
+		if stale != nil {
+			s.catalogMu.Unlock()
+			return stale
+		}
+		// 无旧数据（刚失效/首次）：重建已在进行，有上限等待
 		done := s.catalogRebuildDone
 		s.catalogMu.Unlock()
 		select {
@@ -79,7 +98,7 @@ func (s *Server) cachedCatalog(l string) []AppInfo {
 	s.catalogRebuildDone = done
 	s.catalogMu.Unlock()
 	if stale != nil {
-		// SWR：立即返回旧数据，后台重建（并发调用方在 done 上等待）。
+		// SWR：立即返回旧数据，后台重建（并发调用方有旧数据时同样立即返回）。
 		go s.finishCatalogRebuild(l, done)
 		return stale
 	}
@@ -185,13 +204,47 @@ func (s *Server) advanceCatalogBodyGen() {
 	s.catalogBodyMu.Unlock()
 }
 
+// catalogListInstalled 0.6.686：给平台 ListInstalled 加短超时（默认 8s，
+// catalogInstalledTimeout），并保留上一次成功快照作失败/超时回退：
+//   - 成功：更新快照并返回本次结果；
+//   - 失败/超时：log 警告并返回旧快照（无快照返回 nil）。
+//
+// 不改变平台 daemon 实现与其他调用点。
+func (s *Server) catalogListInstalled() []platform.InstalledApp {
+	ctx, cancel := context.WithTimeout(context.Background(), catalogInstalledTimeout)
+	defer cancel()
+	fn := s.catalogListInstalledFn
+	if fn == nil {
+		fn = platform.ListInstalled
+	}
+	installed, err := fn(ctx)
+	if err == nil {
+		s.catalogInstalledMu.Lock()
+		s.catalogInstalledSnapshot = append([]platform.InstalledApp(nil), installed...)
+		s.catalogInstalledMu.Unlock()
+		return installed
+	}
+	s.catalogInstalledMu.Lock()
+	snap := s.catalogInstalledSnapshot
+	s.catalogInstalledMu.Unlock()
+	if ctx.Err() == context.DeadlineExceeded {
+		log.Printf("[catalog] ListInstalled 超时（%s），回退上一次成功快照 %d 条", catalogInstalledTimeout, len(snap))
+	} else {
+		log.Printf("[catalog] ListInstalled 失败: %v，回退上一次成功快照 %d 条", err, len(snap))
+	}
+	if snap == nil {
+		return nil
+	}
+	return append([]platform.InstalledApp(nil), snap...)
+}
+
 // buildCatalog 合并应用源元数据与 daemon 安装状态，生成前端 AppInfo 列表。
 // 目录里存在但本机未装的 → installed=false；本机已装但不在任何源里的
 // （系统自带 / 源删了）也列入，保证「已装」页完整。
 // l = 目录语言（0.6.269）：官方目录条目（Panel.Apps）按此语言取名称/简介。
 func (s *Server) buildCatalog(l string) []AppInfo {
 	all := s.Src.Apps("", "")
-	installed, _ := platform.ListInstalled(context.Background())
+	installed := s.catalogListInstalled()
 	byName := make(map[string]platform.InstalledApp, len(installed))
 	for _, ia := range installed {
 		byName[ia.AppName] = ia
@@ -497,11 +550,12 @@ func (s *Server) buildCatalog(l string) []AppInfo {
 	// 补齐目录版本滞后漏掉的「有更新」。
 	applyPlatformUpgrades(out, byName)
 
-	// 平台更新权威收敛（0.6.257）：appcenter 跟踪的应用（sourceID 非空 或
-	// source=official）更新判定完全交给 daemon 权威——官方目录断连时社区同名
-	// 条目的更高版本不得冒充平台应用的更新目标。手动 FPK（无 sourceID）保留
-	// 社区源更新。必须放在 applyPlatformUpgrades 之后（尊重 daemon 真升级目标）、
-	// applyIgnoredUpdates 之前（被忽略应用仍由后者统一抑制）。
+	// 平台更新权威收敛（0.6.257）：appcenter 跟踪的应用（platformUpdateAuthorityTracked：
+	// source=official，或非 manualInstall 的 sourceID）更新判定完全交给 daemon
+	// 权威——官方目录断连时社区同名条目的更高版本不得冒充平台应用的更新目标。
+	// 手动 FPK（含带 sourceID 的 manualInstall）保留社区源更新。必须放在
+	// applyPlatformUpgrades 之后（尊重 daemon 真升级目标）、applyIgnoredUpdates
+	// 之前（被忽略应用仍由后者统一抑制）。
 	applyPlatformUpdateAuthority(out, byName)
 
 	// 忽略更新（0.6.181）：必须放在 applyPlatformUpgrades 之后，
@@ -1109,6 +1163,18 @@ func applyPlatformUpgrades(out []AppInfo, byName map[string]platform.InstalledAp
 	}
 }
 
+// platformUpdateAuthorityTracked 报告 appcenter daemon 是否负责该已装应用的
+// 更新判定。与归属裁决的 platformTracked 分开：manualInstall 的第三方 FPK
+// 即使平台记录带 sourceID（2026-12-20 yochacha 实证：moo-mate 源装 0.1.9，
+// 平台记录 sourceID=1854 且无 upgradeInfo），appcenter 也不会提供升级目标，
+// 应保留 Moo 源目录的更新；source=official 仍交给平台权威。
+func platformUpdateAuthorityTracked(ia platform.InstalledApp) bool {
+	if strings.EqualFold(strings.TrimSpace(ia.Source), "official") {
+		return true
+	}
+	return strings.TrimSpace(ia.SourceID) != "" && !ia.ManualInstall
+}
+
 // applyPlatformUpdateAuthority 平台（appcenter daemon）更新权威收敛
 // （0.6.257，扩展 0.6.256 的 applyOfficialAuthority）。
 //
@@ -1121,10 +1187,10 @@ func applyPlatformUpgrades(out []AppInfo, byName map[string]platform.InstalledAp
 // 安装（daemon source=thirdparty），故 0.6.257 扩展到所有 **appcenter 跟踪**
 // 的应用。
 //
-// 判别「appcenter 跟踪」：sourceID 非空（从 appcenter 登记源安装，daemon 会
-// 据它判升级）或 source=official。手动 FPK 安装（sourceID 空且 source 非
-// official，如 wb2api/global-radio/trek）appcenter 不跟踪 → 保留 Moo 社区源
-// 的同作者更新（真社区应用的合法更新，零回归）。
+// 判别「appcenter 跟踪」：platformUpdateAuthorityTracked（source=official，或
+// 非 manualInstall 的 sourceID）。手动 FPK 安装（manualInstall，包括平台记录
+// 仍带 sourceID 的情况，如 yochacha）appcenter 不提供升级目标 → 保留 Moo 社区
+// 源的同作者更新；平台若给出 upgradeInfo，上游 applyPlatformUpgrades 已先 OR 进来。
 //
 // 收敛规则（对 appcenter 跟踪的应用）：
 //   - 官方目录可达（条目已被标 OfficialSourceID）→ applyOfficialUpdateForInstalled
@@ -1142,9 +1208,8 @@ func applyPlatformUpdateAuthority(out []AppInfo, byName map[string]platform.Inst
 		if !ok {
 			continue
 		}
-		tracked := ia.SourceID != "" || strings.EqualFold(ia.Source, "official")
-		if !tracked {
-			// 手动 FPK：appcenter 不跟踪，保留 Moo 社区源更新
+		if !platformUpdateAuthorityTracked(ia) {
+			// 手动 FPK：appcenter 不负责更新判定，保留 Moo 社区源更新
 			continue
 		}
 		if a.Source == OfficialSourceID {
@@ -1529,7 +1594,7 @@ func applyLineageUpdates(out []AppInfo, policy string, byName map[string]platfor
 			continue
 		}
 		name := out[g.canon].AppName
-		if ia, ok := byName[name]; ok && (ia.SourceID != "" || ia.Source == "official") {
+		if ia, ok := byName[name]; ok && platformUpdateAuthorityTracked(ia) {
 			continue // 平台权威（0.6.257），不收社区更新
 		}
 		c := &out[g.canon]

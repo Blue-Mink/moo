@@ -1192,9 +1192,9 @@ func (s *Server) StartGHStatsRefresh(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		// 0.6.312 B3/F6（活性门控）：不活跃（>30min 无 UI）时 GHStats 间隔
-		// 30→120min——tick 保持 30min 不变（醒来后无需等满 120min 即恢复
-		// 30min 节奏），仅跳过「距上轮不足 120min」的不活跃 tick。
+		// 0.6.312 B3/F6（活性门控）+ issue #39：不活跃（>30min 无真实 UI）时
+		// GHStats 间隔 30min→6h——tick 保持 30min 不变（醒来后无需等满 6h
+		// 即恢复 30min 节奏），仅跳过「距上轮不足 6h」的不活跃 tick。
 		if s.uiInactive() && time.Since(s.ghStatsLastRound()) < ghStatsIdleGap {
 			select {
 			case <-ctx.Done():
@@ -1824,7 +1824,7 @@ func (s *Server) fetchListURL(ctx context.Context, listURL string) (string, erro
 			}
 		}
 	}
-	client := &http.Client{}
+	client := netguard.NewClient(0)
 	var lastErr error
 	for _, c := range candidates {
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -1894,14 +1894,15 @@ func (s *Server) addMissingSourcesTracked(urls []string) (added, already, failed
 		go func(u string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			// 0.6.325 安全加固 R1：列表驱动的加源先过 netguard.Public。
-			// 远端清单（内置/自建列表地址）若被篡改塞入内网地址，一旦入库
-			// 该主机 ≤30s 即进 netguard 豁免表 → 成为 SSRF 跳板。默认跳过
-			// 非公共地址；管理员可用「允许自动同步内网源」显式放开。
-			// 注意：必须在 AddSource 之前判定（先加后检无效）。
+			// 0.6.325 安全加固 R1 / 2026-12-21 H-2：列表驱动的加源自守门。
+			// 远端清单（内置/自建列表地址）若被篡改塞入任意内网地址，一旦入库
+			// 即成为 SSRF 跳板。默认跳过非公共地址；仅当 URL 精确匹配管理员
+			// 显式登记的可信 Origin（scheme+host+port，如自建源/清单/镜像）
+			// 才放行，同主机其它端口仍拒绝。管理员可用「允许自动同步内网源」
+			// 显式放开全部。必须在 AddSource 之前判定（先加后检无效）。
 			// 管理员在应用源页手工输入的源不走此路径，不受影响。
 			if !s.cfg().SourceListAllowPrivate {
-				if _, gerr := netguard.Public(u); gerr != nil {
+				if _, gerr := netguard.PublicTrusted(u); gerr != nil {
 					mu.Lock()
 					note(u, "跳过（安全策略）"+gerr.Error())
 					mu.Unlock()
@@ -2421,7 +2422,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		DkProbeFallback:        s.cfg().DkProbeIntervalMinutes() != s.cfg().DkProbeHours*60+s.cfg().DkProbeMinutes,
 		ProbeIntervalDefault:   config.DefaultProbeIntervalMinutes,
 		ProxyEnabled:           s.cfg().ProxyEnabled,
-		ProxyURL:               s.cfg().ProxyURL,
+		ProxyURL:               netx.RedactURL(s.cfg().ProxyURL), // M-1：旧配置的 userinfo/敏感 query 不下发
 		DockOrder:              resolveOrderWithLegacy(s.cfg().DockOrder, DockTabKeys, legacyDockTabKeys),
 		SettingsTabOrder:       resolveOrder(s.cfg().SettingsTabOrder, SettingsTabKeys),
 	}
@@ -3150,10 +3151,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if proxyWant != nil {
 		if proxyWant.enabled {
 			netx.SetProxy(proxyWant.url)
+			log.Printf("[accel] 科学加速开启: %s", netx.RedactURL(proxyWant.url))
 		} else {
 			netx.SetProxy("")
+			log.Printf("[accel] 科学加速关闭")
 		}
-		log.Printf("[accel] 科学加速: %s", map[bool]string{true: "开启 " + proxyWant.url, false: "关闭"}[proxyWant.enabled])
 	}
 	if dirPlan != nil {
 		if err := s.switchDownloadDirRuntime(dirPlan.to); err != nil {

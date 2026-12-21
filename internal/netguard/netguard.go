@@ -7,10 +7,13 @@
 // 并把响应展示给受害者。aria2 下载候选同理，且候选值以 - 开头时还会被
 // aria2c 解析为选项（--exec=… → root 命令执行）。
 //
-// 信任线：管理员显式配置的地址（应用源 URL、自建镜像、源列表地址）进
-// 豁免清单（rebuilder 按 30s TTL 自动从配置重建，源增删无需逐处挂钩）；
-// 源数据里的任意 URL 一律过 Public() 校验（scheme 限定 http/https +
-// 主机解析后不得为环回/私网/链路本地/未指定地址，DNS 解析失败=拒绝）。
+// 信任线（2026-12-21 安全加固）：管理员显式配置的来源以「精确 Origin」
+// 登记（scheme + host + port，30s TTL 重建）；Public() 是严格公共校验，
+// PublicTrusted() 只对完全匹配的可信 Origin 放行私有地址；该放行不继承到
+// 重定向目标（CheckRedirect 始终严格）。连接层 DialContext 再解析一次并
+// 只连接校验过的 IP（防 DNS rebinding），且显式忽略环境代理变量。
+// 源数据里的 URL 仍然一律受限：仅协议 http/https、公共地址或管理员显式
+// 登记的精确 Origin（自托管源必需）；其它私网/环回/保留段全部拒绝。
 package netguard
 
 import (
@@ -22,8 +25,6 @@ import (
 	"sync"
 	"time"
 )
-
-const exemptTTL = 30 * time.Second
 
 // negTTL 是 DNS 解析失败的负 TTL（0.6.321 F2，issue #3）：抖动窗口内同主机
 // 只缓存「解析失败」（超时/无结果），TTL 内直接返回缓存错误（秒拒），不再
@@ -37,11 +38,6 @@ type negEntry struct {
 }
 
 var (
-	mu          sync.Mutex
-	exempt      map[string]bool
-	rebuilder   func() []string
-	lastRebuild time.Time
-
 	negMu    sync.Mutex
 	negCache = map[string]negEntry{}
 	// dnsLookup 可注入（单测用失败 resolver）；默认系统解析器。
@@ -50,52 +46,78 @@ var (
 	}
 )
 
-// SetRebuilder 注册豁免主机重建函数（启动时调用一次）。
-// 抓取时若距上次重建超过 TTL 则自动重建——应用源增删改即时（≤30s）生效。
-func SetRebuilder(f func() []string) {
-	mu.Lock()
-	rebuilder = f
-	lastRebuild = time.Time{}
-	exempt = map[string]bool{}
-	mu.Unlock()
-}
-
-// ensureExempt 返回当前豁免表；TTL 过期时先解锁调 rebuilder（避免持锁
-// 读配置），重建后落表。
-func ensureExempt() map[string]bool {
-	mu.Lock()
-	need := rebuilder != nil && time.Since(lastRebuild) > exemptTTL
-	fn := rebuilder
-	mu.Unlock()
-	if need && fn != nil {
-		hosts := fn()
-		m := make(map[string]bool, len(hosts))
-		for _, h := range hosts {
-			if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
-				m[h] = true
+func ipOK(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// 私有/环回/链路本地/组播/未指定走标准库，再补 CGNAT、保留段与文档段。
+		if ip4[0] == 0 || ip4[0] >= 224 { // 0.0.0.0/8 与 224.0.0.0/4+保留
+			return false
+		}
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 { // 100.64.0.0/10 CGNAT
+			return false
+		}
+		if ip4[0] == 192 && ip4[1] == 0 && (ip4[2] == 0 || ip4[2] == 2) { // 192.0.0.0/24 + 192.0.2.0/24
+			return false
+		}
+		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) { // 198.18.0.0/15 基准测试
+			return false
+		}
+		if ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100 { // 198.51.100.0/24
+			return false
+		}
+		if ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113 { // 203.0.113.0/24
+			return false
+		}
+		return !ip4.IsLoopback() && !ip4.IsPrivate() && !ip4.IsLinkLocalUnicast() &&
+			!ip4.IsLinkLocalMulticast() && !ip4.IsMulticast() &&
+			!ip4.IsUnspecified() && !ip4.IsInterfaceLocalMulticast()
+	}
+	if len(ip) == net.IPv6len {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
+			ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+			return false
+		}
+		// ::/96（IPv4-compatible 未指定/兼容地址）
+		zero := true
+		for i := 0; i < 12; i++ {
+			if ip[i] != 0 {
+				zero = false
+				break
 			}
 		}
-		mu.Lock()
-		exempt = m
-		lastRebuild = time.Now()
-		mu.Unlock()
+		if zero {
+			return false
+		}
+		if ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b { // 64:ff9b::/32（NAT64）
+			return false
+		}
+		if ip[0] == 0x01 && ip[1] == 0x00 { // 100::/64 discard
+			allZero := true
+			for i := 2; i < 8; i++ {
+				if ip[i] != 0 {
+					allZero = false
+					break
+				}
+			}
+			if allZero {
+				return false
+			}
+		}
+		if ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x0d && ip[3] == 0xb8 { // 2001:db8::/32
+			return false
+		}
+		if ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x02 { // 2001:2::/48 基准测试
+			return false
+		}
+		if ip[0] == 0xfe && (ip[1]&0xc0) == 0xc0 { // fec0::/10 已废弃 site-local
+			return false
+		}
+		return true
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	return exempt
-}
-
-func isExempt(host string) bool {
-	return ensureExempt()[strings.ToLower(host)]
-}
-
-func ipOK(ip net.IP) bool {
-	if ip4 := ip.To4(); ip4 != nil {
-		ip = ip4
-	}
-	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() &&
-		!ip.IsLinkLocalMulticast() && !ip.IsMulticast() &&
-		!ip.IsUnspecified() && !ip.IsInterfaceLocalMulticast()
+	return false
 }
 
 // IsLoopback 主机是否为本地回环（127.0.0.0/8、::1、localhost）。
@@ -110,13 +132,33 @@ func IsLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// Public 校验 rawURL 是否允许抓取：
+// Public 校验 rawURL 是否允许抓取（严格公共地址；不继承任何可信 Origin）：
 //   - scheme 必须 http/https（顺带挡住以 - 开头的 aria2 选项注入值）
 //   - 主机非空；IP 字面量直接判；域名解析后全部地址须为公共地址
-//   - 豁免清单内的主机（管理员显式配置）直接放行
 //
 // 返回主机名（日志用）。
-func Public(rawURL string) (string, error) {
+func Public(rawURL string) (string, error) { return checkRawURL(rawURL, false) }
+
+// PublicTrusted 在 Public 基础上仅放行精确匹配管理员登记 Origin 的 URL
+// （scheme+host+port 全等）。用于源数据 URL 指向管理员显式配置的自托管源/
+// 自建镜像的情形；重定向目标仍走严格 Public/CheckRedirect。
+func PublicTrusted(rawURL string) (string, error) { return checkRawURL(rawURL, true) }
+
+// CheckURL 校验已解析 URL（连接层与逐跳重定向共用）。
+func CheckURL(u *url.URL, allowTrusted bool) error {
+	if u == nil {
+		return fmt.Errorf("URL 为空")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("禁止的协议 %q（仅 http/https）", u.Scheme)
+	}
+	if allowTrusted && originTrustedURL(u) {
+		return nil
+	}
+	return checkHost(u.Hostname())
+}
+
+func checkRawURL(rawURL string, allowTrusted bool) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return "", fmt.Errorf("URL 解析失败: %v", err)
@@ -128,14 +170,21 @@ func Public(rawURL string) (string, error) {
 	if host == "" {
 		return "", fmt.Errorf("缺少主机")
 	}
-	if isExempt(host) {
+	if allowTrusted && originTrustedURL(u) {
 		return host, nil
+	}
+	return host, checkHost(host)
+}
+
+func checkHost(host string) error {
+	if host == "" {
+		return fmt.Errorf("缺少主机")
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if !ipOK(ip) {
-			return host, fmt.Errorf("禁止抓取内网/保留地址 %s", host)
+			return fmt.Errorf("禁止抓取内网/保留地址 %s", host)
 		}
-		return host, nil
+		return nil
 	}
 	// 负缓存命中=秒拒（不再白等 5s DNS 超时）
 	hl := strings.ToLower(host)
@@ -143,7 +192,7 @@ func Public(rawURL string) (string, error) {
 	if e, ok := negCache[hl]; ok {
 		if time.Since(e.at) < negTTL {
 			negMu.Unlock()
-			return host, e.err
+			return e.err
 		}
 		delete(negCache, hl) // 过期：重新探测
 	}
@@ -159,12 +208,12 @@ func Public(rawURL string) (string, error) {
 		}
 		negCache[hl] = negEntry{err: werr, at: time.Now()}
 		negMu.Unlock()
-		return host, werr
+		return werr
 	}
 	for _, a := range addrs {
 		if !ipOK(a.IP) {
-			return host, fmt.Errorf("主机 %s 解析到内网/保留地址 %s", host, a.IP)
+			return fmt.Errorf("主机 %s 解析到内网/保留地址 %s", host, a.IP)
 		}
 	}
-	return host, nil
+	return nil
 }

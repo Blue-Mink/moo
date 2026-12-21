@@ -328,7 +328,7 @@ func TestResolveIconAliasNoMatchKeeps404(t *testing.T) {
 // （resolveIcon 据此写负缓存，不再每轮重赛）。
 func TestResolveIconAliasEndToEnd(t *testing.T) {
 	// 127.0.0.1 的 netguard 豁免由本包 TestMain 统一注册（testmain_test.go），
-	// 这里绝不能 SetRebuilder(nil)——会把整包的豁免清掉、误伤后续测试。
+	// 这里绝不能 SetTrustedOrigins(nil)——会把整包测试的可信 Origin 清掉、误伤后续测试。
 	var hits int32
 	raw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)

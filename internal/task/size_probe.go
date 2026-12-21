@@ -14,12 +14,12 @@ import (
 // 报告总大小，任务 Size 恒为 0，前端算不出下载百分率——用启动前的
 // HEAD 探测把尺寸补上。全部失败返回 0（前端回退显示「已下载大小」）。
 func ProbeContentLength(candidates []string) int64 {
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := netguard.NewClient(5 * time.Second)
 	for _, u := range candidates {
 		if u == "" {
 			continue
 		}
-		if _, gerr := netguard.Public(u); gerr != nil {
+		if _, gerr := netguard.PublicTrusted(u); gerr != nil {
 			continue // 内网/非法协议候选不探测
 		}
 		if n := probeOne(client, u); n > 0 {

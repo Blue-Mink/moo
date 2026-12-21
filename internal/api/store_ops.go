@@ -2,12 +2,14 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -1328,11 +1330,86 @@ func (s *Server) appAsset(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeIcon 统一图标响应头（24h 浏览器缓存）。
-func writeIcon(w http.ResponseWriter, data []byte, ctype string) {
-	w.Header().Set("Content-Type", ctype)
+// writeIcon 统一图标响应头（24h 浏览器缓存）。H-1（2026-12-21）：
+// 忽略上游 Content-Type，按字节重新判定安全 MIME；SVG 追加 sandbox CSP；
+// 非图片拒绝服务（不再把源数据声明的 xhtml/html 之类透传给浏览器）。
+func writeIcon(w http.ResponseWriter, data []byte, _ string) {
+	mime, ok := imageMimeFromBytes(data)
+	if !ok {
+		writeUnsupportedImage(w)
+		return
+	}
+	setImageAssetHeaders(w, mime)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	_, _ = w.Write(data)
+}
+
+func writeUnsupportedImage(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.Error(w, "不支持的图片格式或内容无效", http.StatusUnsupportedMediaType)
+}
+
+// setImageAssetHeaders 统一资产图片响应头：安全 MIME + nosniff；
+// SVG 强制 sandbox（直接打开也不能执行脚本/外链）。
+func setImageAssetHeaders(w http.ResponseWriter, mime string) {
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if mime == "image/svg+xml" {
+		w.Header().Add("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	}
+}
+
+// imageMimeFromBytes 仅按内容字节派生安全图片 MIME（H-1）：不采信上游
+// Content-Type；SVG 必须是 XML 根元素 <svg>（拒绝 <?xml 包装的 HTML）。
+func imageMimeFromBytes(b []byte) (string, bool) {
+	switch {
+	case len(b) >= 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G':
+		return "image/png", true
+	case len(b) >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF:
+		return "image/jpeg", true
+	case len(b) >= 4 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8':
+		return "image/gif", true
+	case len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP":
+		return "image/webp", true
+	case len(b) >= 2 && b[0] == 'B' && b[1] == 'M':
+		return "image/bmp", true
+	case len(b) >= 4 && b[0] == 0x00 && b[1] == 0x00 && b[2] == 0x01 && b[3] == 0x00:
+		return "image/x-icon", true
+	}
+	if isSVGBytes(b) {
+		return "image/svg+xml", true
+	}
+	return "", false
+}
+
+func isSVGBytes(b []byte) bool {
+	t := bytes.TrimSpace(b)
+	t = bytes.TrimPrefix(t, []byte{0xEF, 0xBB, 0xBF})
+	if len(t) == 0 || t[0] != '<' {
+		return false
+	}
+	limit := len(t)
+	if limit > 4096 {
+		limit = 4096
+	}
+	dec := xml.NewDecoder(bytes.NewReader(t[:limit]))
+	for i := 0; i < 12; i++ {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch v := tok.(type) {
+		case xml.StartElement:
+			return strings.EqualFold(v.Name.Local, "svg")
+		case xml.CharData:
+			if len(bytes.TrimSpace(v)) > 0 {
+				return false
+			}
+		default:
+			// ProcInst / Directive / Comment 继续找根元素
+		}
+	}
+	return false
 }
 
 // officialIconURL 给官方卡挑一个面板通道能用的图标地址：
@@ -1359,29 +1436,6 @@ func (s *Server) officialIconURL(ai AppInfo) string {
 // upstreamClient GitHub 上游出网（readme/图标抓取，0.6.206 起带「科学加速」
 // 代理：GitHub 域名走本机代理、镜像域名直连）。不设整体超时，由调用方 ctx 封顶。
 var upstreamClient = netx.NewClient(0)
-
-// proxyAsset 代理拉取远端资源并透传（readme 等）。
-func (s *Server) proxyAsset(w http.ResponseWriter, r *http.Request, rawURL, fallbackMime string) {
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	resp, err := upstreamClient.Do(req)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, errors.New("拉取失败: "+err.Error()))
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		writeErr(w, http.StatusBadGateway, errors.New("源仓库返回 "+resp.Status))
-		return
-	}
-	mime := resp.Header.Get("Content-Type")
-	if mime == "" {
-		mime = fallbackMime
-	}
-	w.Header().Set("Content-Type", mime)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
-}
 
 // readmeCandidateURLs 给 README 直链补候选：main↔master 分支互换、
 // raw.githubusercontent → jsDelivr gh 变体（正确格式 gh/U/R@BRANCH/PATH——
@@ -2123,21 +2177,15 @@ func (s *Server) proxyPreview(w http.ResponseWriter, r *http.Request, rawURL str
 	writeErr(w, http.StatusBadGateway, errors.New(err.Error()))
 }
 
-// servePreview 统一预览图响应：按魔数纠正 content-type + 1h 浏览器缓存。
-func servePreview(w http.ResponseWriter, body []byte, ct string) {
-	switch {
-	case len(body) >= 8 && body[0] == 0x89 && body[1] == 'P' && body[2] == 'N' && body[3] == 'G':
-		ct = "image/png"
-	case len(body) >= 3 && body[0] == 0xFF && body[1] == 0xD8 && body[2] == 0xFF:
-		ct = "image/jpeg"
-	case len(body) >= 12 && string(body[0:4]) == "RIFF" && string(body[8:12]) == "WEBP":
-		ct = "image/webp"
-	case len(body) >= 6 && string(body[0:6]) == "GIF87a":
-		ct = "image/gif"
-	case len(body) >= 6 && string(body[0:6]) == "GIF89a":
-		ct = "image/gif"
+// servePreview 统一预览图响应：按字节重新派生安全 MIME（不采信上游/缓存里
+// 的 Content-Type；H-1 2026-12-21）+ 1h 浏览器缓存；非图片拒绝服务。
+func servePreview(w http.ResponseWriter, body []byte, _ string) {
+	mime, ok := imageMimeFromBytes(body)
+	if !ok {
+		writeUnsupportedImage(w)
+		return
 	}
-	w.Header().Set("Content-Type", ct)
+	setImageAssetHeaders(w, mime)
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_, _ = w.Write(body)
 }
@@ -2155,6 +2203,7 @@ func serveReadme(w http.ResponseWriter, r *http.Request, body []byte, ct string,
 	sum := sha1.Sum(body)
 	etag := `W/"` + hex.EncodeToString(sum[:]) + `"`
 	w.Header().Set("Content-Type", normalizeReadmeCT(ct))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if stale {
 		// 0.6.667：旧内容绝不能带 max-age——否则浏览器在 5 分钟里直接用本地
 		// 副本（ETag 304），前端 2.5s 补刷请求根本到不了后端，用户一直看旧版。
@@ -2184,17 +2233,11 @@ func serveReadme(w http.ResponseWriter, r *http.Request, body []byte, ct string,
 	_, _ = w.Write(body)
 }
 
-// normalizeReadmeCT 把 README 响应的 Content-Type 归一到实际语义：
-// raw.githubusercontent 等上游对 .md 返回 text/plain，缓存命中时原样
-// 回给前端（0.6.326 终测低风险项 #4）。README 正文是 Markdown/HTML 文本，
-// 统一按 text/markdown 回；text/html 保持原样（前端按内容嗅探渲染，
-// 不依赖此头，仅影响协议正确性与第三方抓取）。
-func normalizeReadmeCT(ct string) string {
-	lc := strings.ToLower(strings.TrimSpace(ct))
-	if lc == "" || strings.HasPrefix(lc, "text/plain") || strings.HasPrefix(lc, "application/octet-stream") {
-		return "text/markdown; charset=utf-8"
-	}
-	return ct
+// normalizeReadmeCT（H-1 2026-12-21）：README 一律以 text/markdown 下发，
+// 不再回传上游可能声明的 text/html / xhtml+xml（同源主动内容 XSS 面）。
+// 前端按正文内容渲染，不依赖该头；missing/plain/octet-stream 等同样归一。
+func normalizeReadmeCT(string) string {
+	return "text/markdown; charset=utf-8"
 }
 
 // github 系图片 host 白名单（readme-img 代理只放行这些，防 SSRF）。
@@ -2247,11 +2290,11 @@ func (s *Server) proxyReadmeImg(w http.ResponseWriter, r *http.Request) {
 	// moo 自己 README 的两张手机截图（1,485 B / 4,125 B，缺 IEND）就是这样
 	// 坏了一整轮，浏览器解码失败 = 「README 图片加载不出来」。
 	// 不完整/非图片缓存视为未命中 → 走下面重抓并覆盖。
-	if body, ct, ok := st.Get(cacheKey); ok && readmeImgCacheUsable(body) {
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = w.Write(body)
-		return
+	if body, _, ok := st.Get(cacheKey); ok && readmeImgCacheUsable(body) {
+		if serveReadmeImgBytes(w, body) {
+			return
+		}
+		// 旧缓存里的非图片（上游错误页等）绝不按上游 MIME 下发；当未命中重抓。
 	}
 	// 候选构造：raw 直链 → 完整竞速链；github.com/<u>/<r>/raw/BR/PATH →
 	// 转 raw 直链再竞速；其余 github 资源（release 附件等）→ 原链 +
@@ -2305,11 +2348,6 @@ func (s *Server) proxyReadmeImg(w http.ResponseWriter, r *http.Request) {
 		body, mime, dead, _, rerr = readmeImgRaceFetch(s, ctx, cands)
 	}
 	if rerr == nil {
-		if mime == "" || mime == "text/plain" || mime == "text/html" {
-			if ct := detectImageCT(body); ct != "" {
-				mime = ct
-			}
-		}
 		// 0.6.374：截断图不入缓存（与预览图 0.6.372 同一道关）。
 		// 上游偶发「200 + 半截 body」且未声明长度时，读不会报错，
 		// 只能靠尾部标记判定——不拦就会像事故那样被缓存 7 天。
@@ -2317,10 +2355,18 @@ func (s *Server) proxyReadmeImg(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, errors.New("图片不完整（传输中断），已拒绝缓存"))
 			return
 		}
+		// H-1（2026-12-21）：服务/入库前按字节重新派生安全 MIME，上游声明的
+		// text/html / image/svg+xml 等一律不采信；非图片直接拒绝。
+		derived, ok := imageMimeFromBytes(body)
+		if !ok {
+			writeErr(w, http.StatusBadGateway, errors.New("图片内容无效（非图片），已拒绝"))
+			return
+		}
+		mime = derived
 		st.Put(cacheKey, body, mime)
-		w.Header().Set("Content-Type", mime)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = w.Write(body)
+		if !serveReadmeImgBytes(w, body) {
+			writeUnsupportedImage(w)
+		}
 		return
 	}
 	if dead {
@@ -2329,6 +2375,19 @@ func (s *Server) proxyReadmeImg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeErr(w, http.StatusBadGateway, errors.New("图片拉取失败: "+rerr.Error()))
+}
+
+// serveReadmeImgBytes 以安全 MIME（按字节派生）+ 1 天缓存回图片；非图片
+// 返回 false 由调用方决定重抓或报错（H-1）。
+func serveReadmeImgBytes(w http.ResponseWriter, body []byte) bool {
+	mime, ok := imageMimeFromBytes(body)
+	if !ok {
+		return false
+	}
+	setImageAssetHeaders(w, mime)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(body)
+	return true
 }
 
 // raceFetch 通用候选竞速（README/图片共用）：任一 200 即胜，全败带
@@ -2392,9 +2451,9 @@ func (s *Server) raceFetchOnce(ctx context.Context, cands []string, fastDead boo
 			// 安全（2026-09-27 审核）：候选含源数据驱动的任意 URL
 			// （readme_url/preview_urls/icon_url，发布者可控）——非公共
 			// 地址（内网/环回/元数据）拒绝抓取，防 SSRF。
-			if host, gerr := netguard.Public(u); gerr != nil {
+			if host, gerr := netguard.PublicTrusted(u); gerr != nil {
 				// 0.6.321 F1：host 级聚合（DNS 抖动窗口内同主机只留首条+窗口末聚合行）
-				logagg.Default.Record("race", host, "跳过（安全策略）%s: %v", u, gerr)
+				logagg.Default.Record("race", host, "跳过（安全策略）%s: %v", netx.RedactURL(u), gerr)
 				ch <- rres{u: u, status: http.StatusForbidden}
 				return
 			}
@@ -2406,7 +2465,7 @@ func (s *Server) raceFetchOnce(ctx context.Context, cands []string, fastDead boo
 				// 不记日志；只记真实网络错误。
 				if !errors.Is(err, context.Canceled) {
 					// 0.6.321 F1：host 级聚合
-					logagg.Default.Record("race", mustParseURL(u).Hostname(), "ERR %s: %v (t=%v)", u, err, time.Since(t0).Round(time.Millisecond))
+					logagg.Default.Record("race", mustParseURL(u).Hostname(), "ERR %s: %v (t=%v)", netx.RedactURL(u), err, time.Since(t0).Round(time.Millisecond))
 				}
 				return
 			}
@@ -2423,7 +2482,7 @@ func (s *Server) raceFetchOnce(ctx context.Context, cands []string, fastDead boo
 					// 但无论记不记，该候选一律判失败——截断内容绝不进缓存。
 					if act := truncLogAction(rerr, int64(len(b)), resp.ContentLength); act != "" {
 						logagg.Default.Record("race", mustParseURL(u).Hostname(),
-							"%s %s: err=%v got=%d want=%d", act, u, rerr, len(b), resp.ContentLength)
+							"%s %s: err=%v got=%d want=%d", act, netx.RedactURL(u), rerr, len(b), resp.ContentLength)
 					}
 					ch <- rres{u: u, status: 0, t: time.Since(t0)}
 					return
@@ -2558,25 +2617,10 @@ func looksLikeWebPage(b []byte) bool {
 	return strings.HasPrefix(t, "<!doctype") || strings.HasPrefix(t, "<html") || strings.HasPrefix(t, "<head")
 }
 
-// detectImageCT 按魔数识别图片类型（gh-proxy 有时回 text/html 带图内容）。
+// detectImageCT 按字节内容识别安全图片 MIME（不采信上游声明）。
 func detectImageCT(b []byte) string {
-	if len(b) < 12 {
-		return ""
-	}
-	switch {
-	case b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G':
-		return "image/png"
-	case b[0] == 0xFF && b[1] == 0xD8:
-		return "image/jpeg"
-	case b[0] == 'G' && b[1] == 'I' && b[2] == 'F':
-		return "image/gif"
-	case b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P':
-		return "image/webp"
-	}
-	if strings.HasPrefix(string(b[:min(200, len(b))]), "<svg") || strings.HasPrefix(string(b[:min(200, len(b))]), "<?xml") {
-		return "image/svg+xml"
-	}
-	return ""
+	m, _ := imageMimeFromBytes(b)
+	return m
 }
 
 // mirrorURLByKey 镜像 key → URL 前缀。
@@ -2632,6 +2676,13 @@ func rewriteRelImages(body []byte, readmeURL string) []byte {
 		return sub[1] + abs(sub[2]) + sub[3]
 	})
 	return []byte(out)
+}
+
+// iconFPKFallbackEligible 判断本次 resolveIcon 是否允许走「下载完整 FPK 取图标」
+// 最后兜底：声明了 icon_url、下载地址存在、包体积已知且不超上限（与 0.6.685
+// HEAD 门槛一致；issue #39 起不再区分后台预热/用户按需上下文）。
+func iconFPKFallbackEligible(a *source.App) bool {
+	return a != nil && a.IconURL != "" && a.DownloadURL != "" && a.SizeBytes > 0 && a.SizeBytes <= fpkIconMaxFPKBytes
 }
 
 // resolveIcon 按优先级取应用图标字节：两级缓存（内存 10min + 磁盘 7 天）
@@ -2836,7 +2887,7 @@ func (s *Server) resolveIcon(ctx context.Context, a *source.App) ([]byte, string
 	var fpkCh chan fpkResult
 	fpkCtx, fpkCancel := context.WithCancel(ctx)
 	defer fpkCancel()
-	if a.IconURL != "" && a.DownloadURL != "" && a.SizeBytes > 0 && a.SizeBytes <= fpkIconMaxFPKBytes {
+	if iconFPKFallbackEligible(a) {
 		fpkCh = make(chan fpkResult, 1)
 		go func() {
 			d, ct, ok := s.fpkIconFallback(fpkCtx, a)
@@ -3139,26 +3190,10 @@ func looksLikeImage(b []byte) bool {
 	return strings.HasPrefix(t, "<svg") || strings.HasPrefix(t, "<?xml")
 }
 
-// sniffImageMime 按魔数猜 MIME；认不出返回空（由调用方魔数校验把关）。
+// sniffImageMime 按字节内容派生安全图片 MIME；认不出返回空。
 func sniffImageMime(b []byte) string {
-	switch {
-	case len(b) > 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G':
-		return "image/png"
-	case len(b) > 3 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8':
-		return "image/gif"
-	case len(b) > 4 && b[0] == 0xFF && b[1] == 0xD8:
-		return "image/jpeg"
-	case len(b) > 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
-		b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P':
-		return "image/webp"
-	case len(b) > 4 && b[0] == 0x00 && b[1] == 0x00 && b[2] == 0x01 && b[3] == 0x00:
-		return "image/bmp"
-	}
-	t := strings.TrimSpace(string(b[:min(64, len(b))]))
-	if strings.HasPrefix(t, "<svg") || strings.HasPrefix(t, "<?xml") {
-		return "image/svg+xml"
-	}
-	return ""
+	m, _ := imageMimeFromBytes(b)
+	return m
 }
 
 // fetchIconBytes 拉取远端字节（整体由 ctx 封顶）。
@@ -3167,9 +3202,9 @@ func sniffImageMime(b []byte) string {
 func fetchIconBytes(ctx context.Context, rawURL string) ([]byte, string, bool, bool) {
 	// 安全（2026-09-27 审核）：icon_url 由源数据提供（发布者可控），
 	// 图标预热在启动时自动批量触发——非公共地址一律拒绝（防 SSRF）。
-	if host, gerr := netguard.Public(rawURL); gerr != nil {
+	if host, gerr := netguard.PublicTrusted(rawURL); gerr != nil {
 		// 0.6.321 F1：host 级聚合（DNS 抖动窗口内同主机只留首条+窗口末聚合行）
-		logagg.Default.Record("icon", host, "跳过（安全策略）%s: %v", rawURL, gerr)
+		logagg.Default.Record("icon", host, "跳过（安全策略）%s: %v", netx.RedactURL(rawURL), gerr)
 		return nil, "", false, false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -3198,20 +3233,15 @@ func fetchIconBytes(ctx context.Context, rawURL string) ([]byte, string, bool, b
 	if fixed := repairPngUTF8Mangle(body); fixed != nil {
 		body = fixed
 	}
-	ctype := resp.Header.Get("Content-Type")
-	if strings.HasPrefix(ctype, "text/html") {
+	// H-1（2026-12-21）：按字节派生安全 MIME（不采信上游 Content-Type；
+	// xhtml+xml/HTML 等一律不可能被当成图标，非真实图片判无效候选）。
+	// 0.6.326：**不记 defMiss**——镜像限流/风控偶尔会回 HTML 200，若按
+	// 确定性缺失处理会把它误写 30min 负缓存（图标整块消失）。
+	mime, ok := imageMimeFromBytes(body)
+	if !ok {
 		return nil, "", false, false
 	}
-	if !looksLikeImage(body) {
-		// 200 但不是图片（README 文本/JSON 错误体/损坏字节）→ 视为无效候选。
-		// 0.6.326：**不记 defMiss**——镜像限流/风控偶尔会回 HTML 200，若按
-		// 确定性缺失处理会把它误写 30min 负缓存（图标整块消失）。
-		return nil, "", false, false
-	}
-	if ctype == "" {
-		ctype = sniffImageMime(body)
-	}
-	return body, ctype, true, false
+	return body, mime, true, false
 }
 
 // normalizeGitHubURL 把 github.com blob 页面链接归一化为 raw 直链。

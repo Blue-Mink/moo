@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"moo/internal/netx"
 )
 
 // DefaultWindow 聚合窗口（60s）。
@@ -70,7 +72,8 @@ func (a *Aggregator) Record(action, host, format string, args ...any) {
 	e.count++
 	first := e.count == 1
 	if first {
-		e.firstMsg = fmt.Sprintf(format, args...)
+		// M-1（2026-12-21）：聚合日志统一脱敏 URL 内嵌凭据/敏感 query
+		e.firstMsg = netx.RedactText(fmt.Sprintf(format, args...))
 	}
 	a.mu.Unlock()
 	if first {

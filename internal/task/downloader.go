@@ -232,6 +232,7 @@ func (m *Manager) run(t *Task) {
 
 	err := m.Engine.Download(ctx, DownloadOpts{
 		DestPath:   t.DestPath,
+		AllowAria2: true, // 经本机受保护 egress 代理走 aria2 多连接；失败自动回退单连接
 		Candidates: t.Candidates,
 		SizeBytes:  t.SizeBytes,
 		SHA256:     t.SHA256,

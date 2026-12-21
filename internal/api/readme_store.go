@@ -36,8 +36,13 @@ const (
 	// 0.6.326 终测（finding）：目录 2157 卡 > 2000 → 全量访问时 LRU 挤出已命中
 	// 条目，叠加 raw 429 出现「200→502 反弹」（两轮扫描 24 例）。放宽到 4096，
 	// 单条几 KB，磁盘增量约 20MB 量级。
-	readmeDiskMax = 4096
-	readmeWarmSem = 3
+	// issue #39：README 与 preview 共用同一磁盘层，原共用 4096 上限会互相挤掉
+	// 导致重复下载；改为分类配额（按 key 前缀 preview| 区分）各自 LRU 淘汰。
+	readmeDiskMax = 2048
+	// previewDiskMax 预览图磁盘层配额（key 前缀 "preview|"）。详情页最多展示
+	// 4 张，目录预览图总量远大于 README，单独给 4608 避免挤掉 README。
+	previewDiskMax = 4608
+	readmeWarmSem  = 3
 	// 0.6.326 A1：未声明 README 的惰性自动探测预算（proxyReadmeAuto）。
 	// 原 20s（阶段 1 10s）在 raw 挂起时让详情页卡满 20s；改 5s（阶段 1 3s）。
 	readmeAutoBudget = 5 * time.Second
@@ -305,27 +310,43 @@ func (st *readmeStore) putLocked(key string, body []byte, ct string, now time.Ti
 		if err := writeFileAtomic(filepath.Join(st.dir, fname), body); err != nil {
 			log.Printf("[readme-store] 落盘失败 %s: %v", fname, err)
 		}
-		if len(st.index) > readmeDiskMax {
-			type kv struct {
-				k string
-				r readmeDiskRef
-			}
-			var list []kv
-			for k, r := range st.index {
-				list = append(list, kv{k, r})
-			}
-			for i := len(list) - 1; i > 0; i-- {
-				for j := i; j > 0 && list[j].r.TS < list[j-1].r.TS; j-- {
-					list[j], list[j-1] = list[j-1], list[j]
-				}
-			}
-			for i := readmeDiskMax; i < len(list); i++ {
-				_ = os.Remove(filepath.Join(st.dir, list[i].r.File))
-				delete(st.index, list[i].k)
-			}
+		// issue #39：按类别独立配额做 LRU，只淘汰本类别最旧条目（不跨类）。
+		isPreview := strings.HasPrefix(key, "preview|")
+		limit := readmeDiskMax
+		if isPreview {
+			limit = previewDiskMax
 		}
+		st.evictDiskCategoryLocked(isPreview, limit)
 		st.dirty = true
 		st.scheduleSave()
+	}
+}
+
+// evictDiskCategoryLocked 按类别做磁盘层 LRU 淘汰（调用方持锁）：
+// preview 类别只看 "preview|" 前缀 key，其余归 README 类别；只删本类别
+// 最旧（TS 最小）条目，直到不超过 limit。删除磁盘文件与索引保持同步。
+func (st *readmeStore) evictDiskCategoryLocked(isPreview bool, limit int) {
+	if limit <= 0 {
+		return
+	}
+	for {
+		count := 0
+		oldestKey := ""
+		var oldestTS int64
+		for k, r := range st.index {
+			if strings.HasPrefix(k, "preview|") != isPreview {
+				continue
+			}
+			count++
+			if oldestKey == "" || r.TS < oldestTS {
+				oldestKey, oldestTS = k, r.TS
+			}
+		}
+		if count <= limit || oldestKey == "" {
+			return
+		}
+		_ = os.Remove(filepath.Join(st.dir, st.index[oldestKey].File))
+		delete(st.index, oldestKey)
 	}
 }
 
@@ -737,6 +758,8 @@ func (st *readmeStore) Preflight() {
 
 // warmReadmesPass README 预热一轮（图标预热之后跑，3 并发、预算内）。
 // 0.6.312 B3/F9：范围 = 当前去重档位可见集（此前全目录）。
+// issue #39 纯收益版：不截断条目/字节；失败项记 warm 退避，成功即清除；
+// 结束日志带本轮成功响应总字节（bytes=）。
 func (s *Server) warmReadmesPass(ctx context.Context, budget time.Duration) {
 	st := s.readmeStore()
 	var pending []*appRef
@@ -745,7 +768,7 @@ func (s *Server) warmReadmesPass(ctx context.Context, budget time.Duration) {
 			continue
 		}
 		key := "readme2|" + a.ReadmeURL // 与 proxyReadme 同版本段（MED-1 残留失效）
-		if st.Has(key) || st.IsNegative(key) {
+		if st.Has(key) || st.IsNegative(key) || warmBackoffBlocked(key) {
 			continue
 		}
 		pending = append(pending, &appRef{a: a, key: key})
@@ -759,6 +782,7 @@ func (s *Server) warmReadmesPass(ctx context.Context, budget time.Duration) {
 	sem := make(chan struct{}, readmeWarmSem)
 	var wg sync.WaitGroup
 	hit := 0
+	bytesHit := int64(0)
 	var hitMu sync.Mutex
 	for _, ref := range pending {
 		if pctx.Err() != nil {
@@ -771,6 +795,8 @@ func (s *Server) warmReadmesPass(ctx context.Context, budget time.Duration) {
 			defer func() { <-sem }()
 			body, mime, dead, winner, err := s.fetchReadmeRace(pctx, ref.a.ReadmeURL, true)
 			if err == nil && len(body) > 0 {
+				n := int64(len(body))
+				warmBackoffOK(ref.key)
 				// 0.6.326（审计 MED-1）：与 proxyReadme 同口径——按实际命中的
 				// 文件 URL 绝对化相对图片，避免仓库页回落取到的 README 破图。
 				if winner != "" {
@@ -779,16 +805,18 @@ func (s *Server) warmReadmesPass(ctx context.Context, budget time.Duration) {
 				st.Put(ref.key, body, mime)
 				hitMu.Lock()
 				hit++
+				bytesHit += n
 				hitMu.Unlock()
 				return
 			}
+			warmBackoffFail(ref.key)
 			if dead {
 				st.MarkNegative(ref.key)
 			}
 		}(ref)
 	}
 	wg.Wait()
-	log.Printf("[readme-warm] 预热完成: %d/%d 命中", hit, len(pending))
+	log.Printf("[readme-warm] 预热完成: %d/%d 命中, bytes=%d", hit, len(pending), bytesHit)
 }
 
 // warmPreviewsPass 0.6.331 P1：预览图预热一轮（4 并发、预算内）。
@@ -813,7 +841,7 @@ func (s *Server) warmPreviewsPass(ctx context.Context, budget time.Duration) {
 				continue
 			}
 			key := "preview|" + u
-			if seen[key] || st.Has(key) || st.IsNegative(key) {
+			if seen[key] || st.Has(key) || st.IsNegative(key) || warmBackoffBlocked(key) {
 				continue
 			}
 			seen[key] = true
@@ -829,6 +857,7 @@ func (s *Server) warmPreviewsPass(ctx context.Context, budget time.Duration) {
 	sem := make(chan struct{}, previewWarmSem)
 	var wg sync.WaitGroup
 	hit := 0
+	bytesHit := int64(0)
 	var hitMu sync.Mutex
 	for _, ref := range pending {
 		if pctx.Err() != nil {
@@ -841,12 +870,15 @@ func (s *Server) warmPreviewsPass(ctx context.Context, budget time.Duration) {
 			defer func() { <-sem }()
 			body, mime, dead, err := s.fetchPreviewShared(pctx, ref.url)
 			if err == nil && len(body) > 0 {
+				warmBackoffOK(ref.key)
 				st.Put(ref.key, body, mime)
 				hitMu.Lock()
 				hit++
+				bytesHit += int64(len(body))
 				hitMu.Unlock()
 				return
 			}
+			warmBackoffFail(ref.key)
 			// 确定性失败（404 / 非图片）记负缓存，与 proxyPreview 同口径；
 			// 瞬态失败不记，下一轮预热自然重试。
 			if dead || errors.Is(err, errPreviewNotImage) {
@@ -855,5 +887,5 @@ func (s *Server) warmPreviewsPass(ctx context.Context, budget time.Duration) {
 		}(ref)
 	}
 	wg.Wait()
-	log.Printf("[preview-warm] 预热完成: %d/%d 命中", hit, len(pending))
+	log.Printf("[preview-warm] 预热完成: %d/%d 命中, bytes=%d", hit, len(pending), bytesHit)
 }

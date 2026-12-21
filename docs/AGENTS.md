@@ -83,7 +83,7 @@ bash build.sh all      # 双架构（仅发布需要时）
 gofmt -l <改动文件>                 # 必须干净
 go vet ./internal/...
 go test ./internal/... -count=1
-go test -race ./internal/...        # 涉及并发 / 缓存 / 定时轮次的改动必跑
+bash tools/test_gate.sh             # 含全量 go test -race ./...（2026-12-21 起纳入发版门）
 cd frontend && ./node_modules/.bin/tsc -b && npm run test:unit
 ```
 

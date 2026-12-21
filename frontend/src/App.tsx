@@ -37,6 +37,7 @@ import { connectFnOSBridge, openAppInShell } from './lib/fnos-bridge';
 import { alphaInitial } from './lib/pinyin';
 import { isLinkLike, sourceKey } from './lib/sourceKey';
 import { installPresenceTracking } from './lib/pagePresence';
+import { installUIHeartbeat } from './lib/uiHeartbeat';
 import type { AppInfo, AppOperation, SSECallback, RecommendedApp, AppWizard, WizardParam, PanelDetailResponse, PanelInstallParams, OperationErrorDetail, UninstallImpact } from './api/client';
 import { wizardNeedsDialog } from './lib/wizardScope';
 import { toast } from "sonner"
@@ -804,6 +805,9 @@ const App: React.FC = () => {
   // iframe 被隐藏），返回时清空屏上通知、离开期间吞掉新通知。
   // 实现见 lib/pagePresence.ts。
   useEffect(() => installPresenceTracking(), []);
+  // issue #39：页面可见时续期 UI 活性（隐藏/离开即停），后台据此决定
+  // 是否跳过预热与降频镜像探针。
+  useEffect(() => installUIHeartbeat(), []);
 
   // 321R7 B：「XX 安装成功」通知的「查看」——定位到刚装的应用。
   // highlightKey 置位后由列表组件滚动到该行并高亮，2.5s 后自动清除。

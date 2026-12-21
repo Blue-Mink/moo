@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -112,6 +111,11 @@ type Server struct {
 	detailStoreOnce sync.Once
 	detailStoreV    *detailStore // 应用详情两级缓存（0.6.312 B3/F8：changelog 全文/releases 明细，内存 1h + 磁盘 7 天）
 
+	// 0.6.686 后续批次（P1-3）：CSP 违规上报收集 + frame-src 动态精确 origin 记录。
+	cspReporter
+	cspFrameMu    sync.Mutex
+	cspFrameExtra map[string]struct{}
+
 	autoRefreshMu sync.Mutex // 自动源刷新协程互斥（防 main 重复启动）
 
 	// 0.6.335 C2：detail-store 逐源日志按 60s 窗口聚合（原每源一行，
@@ -142,6 +146,12 @@ type Server struct {
 	// catalogRebuildWait，超时也返回旧数据不阻塞请求）。
 	catalogBuilding    bool
 	catalogRebuildDone chan struct{}
+	// 0.6.686：ListInstalled 最近一次成功快照（buildCatalog 超时/失败回退；
+	// 由 catalogInstalledMu 保护，仅存只读副本）。
+	catalogInstalledMu       sync.Mutex
+	catalogInstalledSnapshot []platform.InstalledApp
+	// 单测缝（生产为空 → platform.ListInstalled）；见 catalogListInstalledFunc。
+	catalogListInstalledFn catalogListInstalledFunc
 	// 0.6.313 B4：生效 TTL 记忆化（env 只解析一次；catalogTTL>0 时优先）。
 	catalogTTLMemo time.Duration
 	// 0.6.326z：源重合率缓存（源名 → 信号），与目录同生命周期——目录重建
@@ -175,11 +185,13 @@ type Server struct {
 	selfUpdOnce sync.Once
 	selfUpd     *selfUpdateProbe // 官方 release 探测缓存（自更新）
 
-	// UI 活性门控（0.6.312 B3/F6）：最近一次 HTTP 请求时间戳（unix 秒）。
-	// 所有请求（两通道、/api 与静态）经 Handler 最外层 touch；pprof 端口
-	// 是独立 listener（http.Serve(ln, nil)），天然不计入。
+	// UI 活性门控（0.6.312 B3/F6）：最近一次**真实 UI** 请求时间戳（unix 秒）。
+	// 0.6.686 / issue #39：只有 Moo 页面自身（静态入口 / 资源）与前端可见页
+	// 心跳（POST /api/ui/activity）算 UI 活性；/api/status、/api/apps 等
+	// 后台探针/Moo Mate/看门狗请求不再触活（旧实现任意 HTTP 请求都 touch，
+	// 导致外部轮询把「无人打开页面」误判为活跃，预热与探测整夜不停）。
 	// 无 UI 访问 >30min 时「展示性」后台轮次降级：图标/readme 预热跳过、
-	// GHStats 30→120min、镜像探针 5→15min；核心轮次（源刷新/自监控/
+	// GHStats 30→360min、镜像探针 5min→6h；核心轮次（源刷新/自监控/
 	// 备份/日志轮转）不受影响。UI 一访问立即恢复。
 	lastUIRequest    atomic.Int64
 	lastGHStatsRound atomic.Int64 // 上一轮 GHStats 完成时间（F6 降级判定）
@@ -207,9 +219,12 @@ type Server struct {
 
 // 0.6.312 B3/F6（客户端活性门控）阈值：
 const (
-	uiInactiveGate     = 30 * time.Minute  // 无 UI 访问超过 30 分钟 = 不活跃
-	ghStatsIdleGap     = 120 * time.Minute // 不活跃时 GHStats 最多每 120min 一轮（活跃=30min tick）
-	mirrorProbeIdleGap = 15 * time.Minute  // 不活跃时镜像探针最多每 15min 一次（活跃=配置间隔）
+	uiInactiveGate = 30 * time.Minute // 无真实 UI 访问超过 30 分钟 = 不活跃
+	// issue #39 纯收益版：不活跃时不再保持分钟级后台轮询——降为 6h 一次
+	// （活跃=页面打开时仍按用户配置间隔）。配合空闲轮次 512KB/256KB 小载荷探针，
+	// 挂机日流量从数十 GB 降到几十 MB 量级；页面打开即恢复原精度原节奏。
+	ghStatsIdleGap     = 6 * time.Hour // 不活跃时 GHStats 最多每 6h 一轮（活跃=30min tick）
+	mirrorProbeIdleGap = 6 * time.Hour // 不活跃时镜像探针最多每 6h 一次（活跃=配置间隔）
 )
 
 // cfg 返回当前生效的配置指针；nil 接收者与未注入配置都返回 nil。
@@ -234,7 +249,7 @@ func (s *Server) setCfg(c *config.Config) {
 	s.cfgPtr.Store(c)
 }
 
-// touchUI 0.6.312 B3/F6：更新最近一次 UI 请求时间戳（每请求一次，原子写）。
+// touchUI 0.6.312 B3/F6：更新最近一次真实 UI 请求时间戳（原子写）。
 func (s *Server) touchUI() {
 	s.lastUIRequest.Store(time.Now().Unix())
 }
@@ -277,11 +292,32 @@ func (s *Server) probeDkLast() time.Time {
 	return time.Unix(0, 0)
 }
 
-// withUITouch 0.6.312 B3/F6：最外层中间件——每个 HTTP 请求更新最近 UI
-// 请求时间戳（活性门控基线）。
+// uiTouchRequest 判断请求是否来自真实页面访问（issue #39）。
+// 只认页面入口与静态资源；/api/status、/api/apps 等接口（可能被 Moo Mate /
+// 看门狗 / 外部脚本轮询）一律不算 UI 活性。前端页面可见期间用独立心跳
+// POST /api/ui/activity 续期（handler 内 touchUI）。
+func uiTouchRequest(r *http.Request) bool {
+	if r == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		return false
+	}
+	p := strings.TrimPrefix(r.URL.Path, GatewayPrefix)
+	if p == "" {
+		p = "/"
+	}
+	switch p {
+	case "/", "/index.html", "/favicon.ico", "/manifest.webmanifest", "/site.webmanifest":
+		return true
+	}
+	return strings.HasPrefix(p, "/assets/")
+}
+
+// withUITouch 0.6.312 B3/F6：最外层中间件——仅真实页面访问更新 UI 活性
+// 时间戳（活性门控基线）。issue #39 后不再对任意 HTTP 请求 touch。
 func withUITouch(s *Server, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.touchUI()
+		if uiTouchRequest(r) {
+			s.touchUI()
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -307,6 +343,13 @@ func (s *Server) Handler(trust bool) http.Handler {
 	// 0.6.613：显式给出 ok + service——此前只有 version/platform，同一个转发
 	// 端口上换成别的 JSON 服务也能被误判为「Moo 在跑」（FnDepot 8.48 同款坑）。
 	mux.HandleFunc("GET /api/status", s.statusGet)
+	// issue #39：页面可见心跳（仅刷新 UI 活性时间戳，不做其他副作用）。
+	mux.HandleFunc("GET /api/ui/activity", s.uiActivityGet)
+	// 0.6.686 后续批次 P1-3：CSP 违规上报（浏览器自动 POST，无需管理头）+ 统计（admin）。
+	mux.HandleFunc("POST /api/csp-report", s.cspReportPost)
+	mux.HandleFunc("GET /api/csp/reports", s.requireAdmin(s.cspReportsGet))
+	// 0.6.686 后续批次 P1-4：aria2 受保护代理观测汇总（admin）。
+	mux.HandleFunc("GET /api/aria2/stats", s.requireAdmin(s.aria2StatsGet))
 	mux.HandleFunc("GET /api/about", s.aboutGet)
 	mux.HandleFunc("GET /api/about/mem", s.aboutMemGet)
 	// 0.6.384：关于页远程清单（更新日志 / 文档和技能 / 开发者文档）立即刷新。
@@ -332,7 +375,7 @@ func (s *Server) Handler(trust bool) http.Handler {
 	})
 
 	// ---- 应用目录（合并安装状态） ----
-	mux.HandleFunc("GET /api/installed-detail", s.installedDetail)
+	mux.HandleFunc("GET /api/installed-detail", s.requireTrusted(s.installedDetail))
 	mux.HandleFunc("GET /api/apps", s.appsWithEtag)
 	mux.HandleFunc("GET /api/apps/{key}", s.appDetail)
 	// 0.6.618 应用分享：详情页海报里的二维码（纯图片，同 text+size 缓存）。
@@ -477,15 +520,15 @@ func (s *Server) Handler(trust bool) http.Handler {
 	mux.HandleFunc("POST /api/kspeeder/install", s.requireAdmin(s.kspeederInstallSSE))
 
 	// ---- 任务与操作 ----
-	mux.HandleFunc("GET /api/tasks", s.listTasks)
+	mux.HandleFunc("GET /api/tasks", s.requireTrusted(s.listTasks))
 	mux.HandleFunc("DELETE /api/tasks/{id}", s.requireAdmin(s.removeTask))
-	mux.HandleFunc("GET /api/operations", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/operations", s.requireTrusted(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"current": s.Ops.Current(), "history": s.Ops.History()})
-	})
-	// SSE_RESUME：按 id 跟随已有操作（断线续传；只读，不需要 admin）。
-	mux.HandleFunc("GET /api/operations/{id}/events", s.followOperationSSE)
+	}))
+	// SSE_RESUME：按 id 跟随已有操作（断线续传；仅面板网关，回环调试端口不可读）。
+	mux.HandleFunc("GET /api/operations/{id}/events", s.requireTrusted(s.followOperationSSE))
 	// P0-1：按 id 查单条操作状态（JSON，终态轮询兜底；终态时幂等结算副作用）。
-	mux.HandleFunc("GET /api/operations/{id}", s.getOperationJSON)
+	mux.HandleFunc("GET /api/operations/{id}", s.requireTrusted(s.getOperationJSON))
 	mux.HandleFunc("GET /api/installed", s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		list, err := platform.ListInstalled(r.Context())
 		if err != nil {
@@ -517,9 +560,33 @@ func (s *Server) Handler(trust bool) http.Handler {
 
 	// 0.6.312 B3/F6：最外层记录 UI 活性（所有请求，含静态资源）
 	if trust {
-		return withUITouch(s, http.StripPrefix(GatewayPrefix, withUser(true, core)))
+		return s.withSecurityHeaders(withUITouch(s, http.StripPrefix(GatewayPrefix, withUser(true, core))))
 	}
-	return withUITouch(s, withUser(false, core))
+	return s.withSecurityHeaders(withUITouch(s, withUser(false, core)))
+}
+
+// 0.6.686 后续批次（P1-3）：完整 CSP 组装见 csp_policy.go（script-src 内联哈希
+// 由 tools/gen_csp_hash.py 构建期生成、frame-src 动态精确 origin、report-uri
+// 按请求前缀拼）。默认仍以 Report-Only 下发完整策略；MOO_CSP_ENFORCE=1 时切强制。
+//
+// withSecurityHeaders（2026-12-21 M-2 最小安全头）：所有响应统一防 MIME 嗅探、
+// 不泄漏 Referer、限制可嵌入本应用的来源（同源网关 = 'self'）；资产响应的
+// SVG sandbox CSP 以额外 CSP 头叠加（浏览器按交集执行）。
+func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = cspPrefixedRequest(r) // 把网关前缀带进 context 供内层 handler 展示 report_endpoint
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		if s.cspEnforceEnabled() {
+			h.Set("Content-Security-Policy", s.cspPolicy(r))
+		} else {
+			h.Set("Content-Security-Policy", "frame-ancestors 'self'")
+			h.Set("Content-Security-Policy-Report-Only", s.cspPolicy(r))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ---- 身份中间件 ----
@@ -540,6 +607,20 @@ func withUser(trust bool, next http.Handler) http.Handler {
 
 // requireAdmin 要求请求来自可信通道（统一网关 socket）且用户为管理员。
 // TCP 调试通道恒被拒绝（X-Trim-* 在不可信通道上被忽略）。
+// requireTrusted（0.6.686 后续批次 L-1）：任务/操作历史/装机详情等运行元数据
+// 只允许面板统一网关（已认证用户）访问；回环 TCP 调试通道（非网关）直接 403，
+// 避免本机任意进程免认证枚举运行态。
+func (s *Server) requireTrusted(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, _ := userFrom(r.Context())
+		if !u.Trusted {
+			writeErr(w, http.StatusForbidden, errors.New("该接口仅在面板网关入口可用"))
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		u, _ := userFrom(r.Context())
@@ -615,29 +696,34 @@ func (s *Server) bgLang() string {
 	return lang.Default
 }
 
-// SetupNetguard 注册豁免主机重建器（启动时调用）：管理员显式配置的
-// 应用源地址、自建 GitHub 镜像、源列表地址放行抓取；源数据驱动的 URL
-// 一律过 netguard.Public 校验（SSRF 防护，2026-09-27 代码审核）。
+// SetupNetguard 注册可信 Origin 重建器（启动时调用，30s TTL）：仅管理员
+// 显式配置的完整地址（scheme+host+port）进白名单——应用源、自建 GitHub/
+// Docker 镜像、源列表/推荐/关于清单、自更新基址。不放宽到整台主机：
+// 其它端口/协议/重定向目标仍被严格拒绝（2026-12-21 安全加固，替换旧的
+// host 级豁免表）。
 func (s *Server) SetupNetguard() {
-	netguard.SetRebuilder(func() []string {
-		var hosts []string
+	netguard.SetTrustedOrigins(func() []netguard.Origin {
+		var out []netguard.Origin
 		add := func(raw string) {
-			raw = strings.TrimSpace(raw)
-			if raw == "" {
-				return
+			if o, ok := netguard.ParseOrigin(raw); ok {
+				out = append(out, o)
 			}
-			u, err := url.Parse(raw)
-			if err != nil || u.Host == "" {
-				return
-			}
-			hosts = append(hosts, u.Hostname())
 		}
 		for _, sr := range s.cfg().Sources {
 			add(sr.URL)
 		}
-		add(s.cfg().CustomGitHubMirror)
+		for _, u := range s.cfg().GitHubCustomMirrors() {
+			add(u)
+		}
+		for _, u := range s.cfg().DockerCustomMirrors() {
+			add(u)
+		}
 		add(s.cfg().SourceListURL)
-		return hosts
+		add(s.cfg().ListBaseURL)
+		add(s.cfg().RecommendListURL)
+		add(s.cfg().AboutListsURL)
+		add(s.cfg().SelfUpdateBase)
+		return out
 	})
 }
 
@@ -716,6 +802,20 @@ func sseStart(w http.ResponseWriter) http.Flusher {
 		f.Flush()
 	}
 	return f
+}
+
+// uiActivityGet GET /api/ui/activity：前端可见页心跳（issue #39）。
+// 只刷新 UI 活性时间戳、不返回状态也不改配置，因此无需 X-Moo-Admin
+// （手机 App 经网关时带自定义头的 POST 曾实测被网关 403；GET 更可靠）。
+// 仍只认可信网关通道（直接 loopback 调试通道不计）。
+func (s *Server) uiActivityGet(w http.ResponseWriter, r *http.Request) {
+	if !trusted(r) {
+		writeErr(w, http.StatusForbidden, errors.New("该操作需通过面板网关入口"))
+		return
+	}
+	s.touchUI()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 // statusGet 返回存活探针（0.6.613：ok / service 便于区分「端口通但不是 Moo」）。

@@ -214,10 +214,12 @@ func TestSessionEncryptionEndpoint_RequiresAdminHeader(t *testing.T) {
 	}
 }
 
-// ⑥ status 的两个新布尔是公开字段：匿名也拿得到（只表达形态，不含内容）。
+// ⑥ status 的加密形态布尔对面板网关用户可见（L-1 后匿名回环通道只保留最小状态，
+// 见 security_followup_0686_test.go；前端设置页走网关管理员上下文）。
 func TestSessionEncryptionEndpoint_StatusPublicFields(t *testing.T) {
 	_, h := newSessionEncryptServer(t, true, "")
 	req := httptest.NewRequest(http.MethodGet, "/api/official/status", nil)
+	req = req.WithContext(withUserCtx(req.Context(), *adminUser))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -253,7 +255,9 @@ func TestSessionEncryptionEndpoint_IntentVisibleWithoutSession(t *testing.T) {
 		t.Fatalf("开启失败: %d body=%s", w.Code, w.Body.String())
 	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/official/status", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/official/status", nil)
+	req = req.WithContext(withUserCtx(req.Context(), *adminUser))
+	h.ServeHTTP(rec, req)
 	var st map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("status 解析失败: %v", err)

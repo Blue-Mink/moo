@@ -8,7 +8,7 @@ import (
 // 0.6.511 F1：测速探针不得使用 .fpk 安装包。
 //
 // GitHub 会给每次 release asset 下载记一次 download_count；Moo 的镜像测速
-// 每 5 分钟对各镜像各下一次探针（读前 2MB 即断），若探针是 FPK，就会把该
+// 每轮对各镜像各下一次探针（issue #39 后读前 512KB 即断），若探针是 FPK，就会把该
 // 应用的下载量灌到几十万（实测 0.6.325 x86 FPK 被灌 41 万，占 moo 95%）。
 // 这条护栏保证以后谁把探针改回 FPK，CI 立刻红。
 func TestGhProbeAssetsAreNotFpk(t *testing.T) {

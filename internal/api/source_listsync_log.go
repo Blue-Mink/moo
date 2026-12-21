@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"moo/internal/netx"
 )
 
 // 单行预算：前缀「[list-sync] 跳过 」15 + URL 60 + 「：」1 + 原因 120 = 196 ≤ 200。
@@ -49,6 +51,8 @@ func logListSyncRound(res sourceListSyncResult, failURL map[string]string, dur t
 	sort.Strings(urls)
 	for _, u := range urls {
 		// 2026-11-28 门 2 审计 SHOULD-2：URL/reason 都可能带 query 凭据，且不得超单行上限。
-		log.Printf("[list-sync] 跳过 %s：%s", sanitizeLogText(u, maxListSyncURLRunes), sanitizeLogText(failURL[u], maxListSyncReasonRunes))
+		log.Printf("[list-sync] 跳过 %s：%s",
+			sanitizeLogText(netx.RedactURL(u), maxListSyncURLRunes),
+			sanitizeLogText(netx.RedactText(failURL[u]), maxListSyncReasonRunes))
 	}
 }

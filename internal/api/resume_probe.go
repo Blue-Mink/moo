@@ -2,7 +2,7 @@ package api
 
 // 加速源「深测」——续传能力验证（2026-11-04，PR #14 的纯收益部分）。
 //
-// 背景：probeGhOne 只读前 1.5MB / 10s，能测出「快不快」，测不出「断了之后
+// 背景：probeGhOne 活跃读前 2MB / 10s（空闲档 512KB / 8s，issue #39），能测出「快不快」，测不出「断了之后
 // 能不能续」。FPK 普遍 5–50MB，弱网/中继下断流是常态；镜像若不认 Range
 // （返回 200 全量而非 206 分段），aria2/HTTP 的续传都会退化成从头重下。
 //
@@ -92,10 +92,9 @@ func topResumeCandidates(stats []MirrorStat, n int) []config.MirrorOption {
 	return out
 }
 
-// resumeGuard 出站校验钩子（默认 netguard.Public）。
-// 提成变量是为了单测能直接打 httptest 的本机地址，而不必去改
-// netguard 的全局豁免表（那会污染同包其它测试的 SSRF 断言）。
-var resumeGuard = netguard.Public
+// resumeGuard 出站校验钩子（默认 netguard.PublicTrusted：仅精确登记的可信
+// Origin 可私有；连接层与重定向仍由 probeHTTPClient 再校验）。
+var resumeGuard = netguard.PublicTrusted
 
 // probeResume 对单个镜像执行续传深测。
 func probeResume(ctx context.Context, opt config.MirrorOption, asset string) resumeResult {
@@ -159,7 +158,7 @@ func fetchRange(ctx context.Context, url string, start, end int64) ([]byte, erro
 		return nil, err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := probeHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

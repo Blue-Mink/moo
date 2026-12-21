@@ -751,17 +751,30 @@ func (s *Server) warmVisibleNow() {
 	s.warmPreviewsPass(ctx, 5*time.Minute)
 }
 
+// warmIconResolve 预热时的图标解析入口（测试接缝；生产 = resolveIcon）。
+// issue #39 纯收益版：恢复允许 FPK 兜底（与用户按需请求同一门槛），
+// 不再用上下文禁用——重复下载由 warm_backoff + 图标缓存（版本键）负责。
+var warmIconResolve = func(s *Server, ctx context.Context, a *source.App) ([]byte, string, error) {
+	return s.resolveIcon(ctx, a)
+}
+
 // warmIconsPass 预热一轮缺失图标（预算内、3 并发）；返回（命中数, 待补数）。
 // 0.6.312 B3/F9：范围 = 当前去重档位可见集（此前全目录）。
+// issue #39 纯收益版：不截断条目/字节（只按时间预算），失败项记 warm 退避、
+// 成功后从退避表清除；结束日志带本轮成功响应总字节（bytes=）。
 func (s *Server) warmIconsPass(ctx context.Context, budget time.Duration) (int, int) {
+	return s.warmIconsPassApps(ctx, budget, s.visibleSourceApps())
+}
+
+// warmIconsPassApps 同 warmIconsPass，但由调用方给定应用集（便于定向验证）。
+func (s *Server) warmIconsPassApps(ctx context.Context, budget time.Duration, apps []*source.App) (int, int) {
 	st := s.iconStore()
-	apps := s.visibleSourceApps()
 	var pending []*appRef
 	for _, a := range apps {
 		// 0.6.289：键改为含版本的真实缓存键（此前 2 段键永不命中索引层，
 		// Has 形同虚设，每轮全量 1800+ 应用重走 resolveIcon）
 		key := iconCacheKey(a)
-		if st.Has(key) || st.IsNegative(key) {
+		if st.Has(key) || st.IsNegative(key) || warmBackoffBlocked(key) {
 			continue
 		}
 		pending = append(pending, &appRef{a: a, key: key})
@@ -775,6 +788,7 @@ func (s *Server) warmIconsPass(ctx context.Context, budget time.Duration) (int, 
 	sem := make(chan struct{}, iconWarmSem)
 	var wg sync.WaitGroup
 	hit := 0
+	bytesHit := int64(0)
 	var hitMu sync.Mutex
 	for _, ref := range pending {
 		if pctx.Err() != nil {
@@ -785,15 +799,20 @@ func (s *Server) warmIconsPass(ctx context.Context, budget time.Duration) (int, 
 		go func(ref *appRef) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if data, _, err := s.resolveIcon(pctx, ref.a); err == nil && len(data) > 0 {
+			data, _, err := warmIconResolve(s, pctx, ref.a)
+			if err == nil && len(data) > 0 {
+				warmBackoffOK(ref.key)
 				hitMu.Lock()
 				hit++
+				bytesHit += int64(len(data))
 				hitMu.Unlock()
+				return
 			}
+			warmBackoffFail(ref.key)
 		}(ref)
 	}
 	wg.Wait()
-	log.Printf("[icon-warm] 预热完成: %d/%d 命中", hit, len(pending))
+	log.Printf("[icon-warm] 预热完成: %d/%d 命中, bytes=%d", hit, len(pending), bytesHit)
 	return hit, len(pending)
 }
 
