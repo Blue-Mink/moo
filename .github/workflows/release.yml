@@ -188,7 +188,16 @@ jobs:
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           MOO_RELEASE_BIN: ${{ runner.temp }}/moo-release
-        run: python3 .github/scripts/verify_moo_release.py --fix-sidecars
+        run: |
+          # CI builds a prerelease; publisher uploads FPK/sidecars/signatures and flips it later.
+          # Skip advisory while prerelease/draft/missing to avoid racing the upload.
+          RAW=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '"\(.draft) \(.prerelease)"' 2>/dev/null || echo missing)
+          if [ "$RAW" != "false false" ]; then
+            echo "release ${TAG} state=${RAW}; skip advisory verify until published."
+            echo "Skipped advisory verify: release ${TAG} state=${RAW}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 .github/scripts/verify_moo_release.py --fix-sidecars
 
   # ── 发布前预检（手动触发，硬门；红也不影响 tag 流水线）──────────────────
   preflight-release:
