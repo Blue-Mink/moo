@@ -17,6 +17,14 @@ type Manager struct {
 	cache     map[string]map[string]*App // source name → apps
 	fresh     map[string]time.Time       // source name → 上次拉取时间
 	cachePath string                     // 目录落盘快照路径（空 = 禁用）
+	// 落盘合并防抖（cache.go）：常驻 worker + 待落盘状态，见 saveIfConfigured。
+	saveOnce     sync.Once
+	saveWake     chan struct{} // 容量 1：唤醒 worker，非阻塞合并
+	saveStateMu  sync.Mutex
+	savePending  bool
+	saveFlushing bool
+	saveFirstAt  time.Time
+	saveLastAt   time.Time
 	// 自动监测：source name → 连续「刷新成功但 0 应用」轮数（成功有应用清零；
 	// 刷新失败不计）。
 	careEmpty map[string]int
@@ -564,9 +572,20 @@ func (m *Manager) AddSourcePassive(name, url string, enabled *bool) (string, err
 	return name, nil
 }
 
-// FlushCache 立即把目录快照落盘（改名后调用，避免旧名残留在启动快照里）。
+// FlushCache 立即把目录快照同步落盘（改名后调用，避免旧名残留在启动快照里）。
+// 先清掉待落盘标记，确保防抖 worker 不会在同步写之后用旧快照覆盖（SaveCache 的
+// saveMu 覆盖快照读取，与 worker 在途写盘严格线性化）。
 func (m *Manager) FlushCache() {
-	m.saveIfConfigured()
+	m.mu.RLock()
+	path := m.cachePath
+	m.mu.RUnlock()
+	if path == "" {
+		return
+	}
+	m.saveStateMu.Lock()
+	m.savePending = false
+	m.saveStateMu.Unlock()
+	_ = m.SaveCache(path)
 }
 
 // RenameSource 重命名源。应用 key（appname@source）按源名实时计算，

@@ -316,9 +316,15 @@ export const ChangelogList: React.FC<{
 }> = ({ entries, highlightLatest }) => {
   return (
     <div className="space-y-1.5">
-      {entries.map((e, i) => (
+      {entries.map((e, i) => {
+        const firstLine = (e.text || '').split(/\r?\n/).find((l) => l.trim())?.trim() || ''
+        const rawLabel = (e.version || firstLine || '更新说明').replace(/\s+/g, ' ')
+        const scrubLabel = rawLabel.length > 48 ? rawLabel.slice(0, 48) + '…' : rawLabel
+        return (
         <div
           key={`${e.version ?? 'x'}-${i}`}
+          data-changelog-entry=""
+          data-scrub-label={scrubLabel}
           className={cn(
             'flex items-start gap-2 text-sm leading-relaxed',
             highlightLatest && i === 0 && 'rounded-md border-l-2 border-primary bg-primary/5 py-1 pl-2 pr-1'
@@ -333,7 +339,8 @@ export const ChangelogList: React.FC<{
           )}
           <span className="min-w-0 whitespace-pre-wrap break-words text-foreground/90">{e.text}</span>
         </div>
-      ))}
+        )
+      })}
     </div>
   );
 };
@@ -2275,6 +2282,10 @@ mdsSim && "mds-sim")}>
           onOpenChange={(o) => { if (!o) setExpandSection(null); }}
           title="README"
           container={detailContentRef.current}
+          scrubber={{
+            itemSelector: '.markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4',
+            maxTicks: 160,
+          }}
         >
           <ReadmeRender
             readme={readme || ''}
@@ -2295,6 +2306,10 @@ mdsSim && "mds-sim")}>
           onOpenChange={(o) => { if (!o) setExpandSection(null); }}
           title="更新日志"
           container={detailContentRef.current}
+          scrubber={{
+            itemSelector: '[data-changelog-entry]',
+            maxTicks: 200,
+          }}
         >
           <ChangelogList
             entries={app.changelog_entries?.length

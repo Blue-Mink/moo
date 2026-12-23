@@ -538,3 +538,121 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
+
+/* ── 0.6.687 应用源列表 Scroll Scrubber（右侧固定轨道/刻度/滑块/拖动气泡）──────
+   与 moo-dev 同款视觉语言，但 rail 用 position: fixed 交给组件按滚动容器可见
+   矩形一次性定位；页面/列表滚动时不重新贴行，只移动滑块与气泡。
+   宽度：桌面 24px；<640px 收窄到 18px，保证不压住窄屏行内操作按钮。
+   z-index 与 Radix DialogContent 同层（后挂载 → 盖在设置页上、被后开弹窗盖住）。 */
+.moo-scrubber {
+  position: fixed;
+  width: 24px;
+  z-index: 50;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.16s ease;
+}
+.moo-scrubber.is-ready {
+  opacity: 0.65;
+  pointer-events: auto;
+}
+.moo-scrubber.is-visible {
+  opacity: 1;
+}
+.moo-scrubber-track {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 6px;
+  width: 4px;
+  border-radius: 999px;
+  background: hsl(var(--muted-foreground) / 0.16);
+}
+.moo-scrubber-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 4px;
+  border-radius: 999px;
+  background: hsl(var(--muted-foreground) / 0.62);
+  box-shadow: 0 0 0 1px hsl(var(--background) / 0.7);
+  will-change: transform;
+}
+.moo-scrubber.is-visible .moo-scrubber-thumb,
+.moo-scrubber.is-dragging .moo-scrubber-thumb {
+  background: hsl(var(--primary));
+}
+.moo-scrubber.is-dragging .moo-scrubber-thumb {
+  width: 6px;
+  left: -1px;
+}
+.moo-scrubber-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.moo-scrubber-tick {
+  position: absolute;
+  left: -4px;
+  width: 3px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: hsl(var(--muted-foreground) / 0.5);
+}
+.moo-scrubber-bubble {
+  position: absolute;
+  right: 21px;
+  transform: translateY(-50%);
+  max-width: min(72vw, 320px);
+  padding: 4px 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 999px;
+  background: hsl(var(--popover) / 0.94);
+  color: hsl(var(--popover-foreground));
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  transition: opacity 0.12s ease;
+}
+.moo-scrubber.is-visible .moo-scrubber-bubble {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: grab;
+}
+.moo-scrubber.is-dragging .moo-scrubber-bubble {
+  cursor: grabbing;
+}
+@media (max-width: 639px) {
+  .moo-scrubber { width: 18px; }
+  .moo-scrubber-track { right: 4px; width: 3px; }
+  .moo-scrubber-thumb { width: 3px; }
+  .moo-scrubber.is-dragging .moo-scrubber-thumb { width: 5px; left: -1px; }
+  .moo-scrubber-tick { left: -3px; width: 2px; }
+  .moo-scrubber-bubble { right: 16px; padding: 3px 8px; font-size: 12px; }
+}
+/* 有 Scroll Scrubber 时隐藏原生滚动条滑块，但保留 scrollbar-gutter 宽度，
+   不改变内容区宽度；隐藏/切换 tab 时移除类，原生滑块回来。 */
+.moo-scrubber-scroller::-webkit-scrollbar-thumb,
+.moo-scrubber-scroller::-webkit-scrollbar-thumb:hover {
+  background: transparent;
+  background-clip: padding-box;
+}
+@supports (-moz-appearance: none) {
+  .moo-scrubber-scroller {
+    scrollbar-color: transparent transparent;
+  }
+}

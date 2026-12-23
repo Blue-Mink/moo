@@ -40,6 +40,13 @@ const (
 	fpkIconMaxFPKBytes = 20 << 20 // 只为图标拉 ≤20MB 的包（实测 8.86/14.6/15.9/17.7/19MB 包内图标有效）
 	fpkIconMaxEntry    = 1 << 20  // 单个图标条目上限
 	fpkIconMaxUnpack   = 32 << 20 // 解压总量上限（防压缩炸弹）
+
+	// 后台预热单轮 FPK 全量下载预算（仅挂在预热轮 ctx 上，按需请求不受限）：
+	// 最多 2 个包、声明包体积合计最多 24MiB。冷启动首轮预热会并发补上千个
+	// 图标，缺此预算时超时没命中的卡可能在多轮里反复触发整包下载，推高
+	// 瞬时分配与 RSS 高水位。
+	fpkIconWarmMaxDownloads = 2
+	fpkIconWarmMaxBytes     = 24 << 20
 )
 
 // fpkIconNames 图标文件名 → 优先级（越小越优先；只认这些确定性的图标名）。
@@ -283,6 +290,51 @@ var (
 	fpkIconCalls = map[string]*fpkIconCall{}
 )
 
+// fpkIconBudget 后台预热单轮 FPK 下载预算（按 context value 传递；
+// 无预算 context = 按需请求，不受限）。扣减由 mu 保护。
+type fpkIconBudget struct {
+	mu        sync.Mutex
+	leftCount int
+	leftBytes int64
+}
+
+type fpkIconBudgetCtxKey struct{}
+
+// newFpkIconBudget 创建单轮后台预热预算。
+func newFpkIconBudget() *fpkIconBudget {
+	return &fpkIconBudget{leftCount: fpkIconWarmMaxDownloads, leftBytes: fpkIconWarmMaxBytes}
+}
+
+// withFpkIconBudget 把预算挂到 ctx 上（预热每轮 pass 各挂一份）。
+func withFpkIconBudget(ctx context.Context, b *fpkIconBudget) context.Context {
+	return context.WithValue(ctx, fpkIconBudgetCtxKey{}, b)
+}
+
+// fpkIconBudgetFrom 取出 ctx 上的预算；nil/无值 = 按需请求（不受限）。
+func fpkIconBudgetFrom(ctx context.Context) *fpkIconBudget {
+	if ctx == nil {
+		return nil
+	}
+	b, _ := ctx.Value(fpkIconBudgetCtxKey{}).(*fpkIconBudget)
+	return b
+}
+
+// take 尝试扣减一次下载预算（size 为声明包体积）；不足返回 false 且不扣减。
+// 预算为 nil 表示按需请求，直接放行。
+func (b *fpkIconBudget) take(size int64) bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.leftCount <= 0 || size > b.leftBytes {
+		return false
+	}
+	b.leftCount--
+	b.leftBytes -= size
+	return true
+}
+
 func (s *Server) fpkIconFallback(ctx context.Context, a *source.App) ([]byte, string, bool) {
 	if a == nil || a.DownloadURL == "" || a.IconURL == "" {
 		return nil, "", false
@@ -307,6 +359,13 @@ func (s *Server) fpkIconFallback(ctx context.Context, a *source.App) ([]byte, st
 		case <-ctx.Done():
 			return nil, "", false
 		}
+	}
+	// 仅在「没有在飞 call、即将新建下载」时检查/扣减后台预热预算：
+	// 已有单飞等待者直接等结果，按需请求（无预算 context）不受限。
+	if b := fpkIconBudgetFrom(ctx); b != nil && !b.take(a.SizeBytes) {
+		fpkIconMu.Unlock()
+		log.Printf("[fpkicon] 跳过 %s@%s：后台预热预算已用尽（size=%d）", a.Source, a.Name, a.SizeBytes)
+		return nil, "", false
 	}
 	call := &fpkIconCall{done: make(chan struct{})}
 	fpkIconCalls[callKey] = call

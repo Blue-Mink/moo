@@ -1400,6 +1400,17 @@ func (s *Server) ghForkRepos() []string {
 	return out
 }
 
+// freeOSMemory 测试缝（生产恒为 runtime/debug.FreeOSMemory）。
+var freeOSMemory = debug.FreeOSMemory
+
+// reclaimMemory 串行化把空闲堆页归还 OS，并记录归还原因。
+func (s *Server) reclaimMemory(reason string) {
+	s.memReclaimMu.Lock()
+	defer s.memReclaimMu.Unlock()
+	freeOSMemory()
+	log.Printf("[mem] 已归还空闲堆内存：%s", reason)
+}
+
 // StartStartupMemReclaim 0.6.335 B3：启动风暴（160 源刷新 + 目录重建 +
 // 首轮图标/README 预热）结束后，主动把已释放的堆页归还 OS 一次。
 // 为什么：启动期临时对象（目录构建、竞速缓冲、快照解析）把堆顶到高水位后，
@@ -1430,8 +1441,7 @@ func (s *Server) StartStartupMemReclaim(ctx context.Context) {
 		return
 	case <-time.After(90 * time.Second):
 	}
-	debug.FreeOSMemory()
-	log.Printf("[mem] 启动风暴结束，已归还空闲堆内存（仅一次；稳态 GC 行为不变）")
+	s.reclaimMemory("启动风暴结束")
 }
 
 // StartAddProbeRefresh 「添加为源」可加性探测循环（0.6.326e）。

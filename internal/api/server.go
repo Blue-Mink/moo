@@ -195,8 +195,11 @@ type Server struct {
 	// 备份/日志轮转）不受影响。UI 一访问立即恢复。
 	lastUIRequest    atomic.Int64
 	lastGHStatsRound atomic.Int64 // 上一轮 GHStats 完成时间（F6 降级判定）
-	lastProbeGh      atomic.Int64 // gh 组上次探测时间（F6）
-	lastProbeDk      atomic.Int64 // dk 组上次探测时间（F6）
+	// 归还空闲堆内存串行化 + 空闲归还循环只启一次（见 store_routes.go / icon_store.go）。
+	memReclaimMu    sync.Mutex
+	idleReclaimOnce sync.Once
+	lastProbeGh     atomic.Int64 // gh 组上次探测时间（F6）
+	lastProbeDk     atomic.Int64 // dk 组上次探测时间（F6）
 
 	// 2026-11-26 B-SRC-LISTSYNC：「源列表自动同步」的运行痕迹 + 失败退避。
 	// 落盘路径由 main 注入（SetListSyncPath）；空 = 只存内存，
@@ -254,10 +257,10 @@ func (s *Server) touchUI() {
 	s.lastUIRequest.Store(time.Now().Unix())
 }
 
-// uiInactive 0.6.312 B3/F6：距最近一次 UI 请求是否已超过 30 分钟。
+// uiIdleFor 距最近一次真实 UI 请求是否已超过 d。
 // 从未有请求时以进程启动时刻为基线——刚启动算活跃（保证冷启动首轮预热
-// 照跑，30 分钟无人访问才开始降级）。
-func (s *Server) uiInactive() bool {
+// 照跑）；StartedAt 为零值（单测构造）按当前时刻算活跃。
+func (s *Server) uiIdleFor(d time.Duration) bool {
 	last := s.lastUIRequest.Load()
 	if last == 0 {
 		base := s.StartedAt
@@ -266,7 +269,12 @@ func (s *Server) uiInactive() bool {
 		}
 		last = base.Unix()
 	}
-	return time.Since(time.Unix(last, 0)) > uiInactiveGate
+	return time.Since(time.Unix(last, 0)) > d
+}
+
+// uiInactive 0.6.312 B3/F6：距最近一次 UI 请求是否已超过 30 分钟。
+func (s *Server) uiInactive() bool {
+	return s.uiIdleFor(uiInactiveGate)
 }
 
 // ghStatsLastRound / probeGhLast / probeDkLast：F6 降级判定用，

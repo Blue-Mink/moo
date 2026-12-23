@@ -664,6 +664,11 @@ func (s *Server) StartIconWarm(ctx context.Context) {
 	hit0, pend0 := s.warmIconsPass(ctx, 10*time.Minute)
 	s.warmReadmesPass(ctx, 10*time.Minute)
 	s.warmPreviewsPass(ctx, 10*time.Minute)
+	s.reclaimMemory("首轮预热结束")
+	// 空闲归还循环：UI 长时间空闲后把预热/请求留下的高水位堆页归还 OS。
+	s.idleReclaimOnce.Do(func() {
+		go s.idleMemReclaimLoop(ctx)
+	})
 	// 0.6.289 快速重试：整轮命中率 <20% 且待补量大 → 大概率处于网络故障
 	// 窗口（DNS 瞬断/镜像限流风暴，2026-10-06 部署当日实锤），2 分钟后重试，
 	// 图标墙分钟级恢复，而不是让用户对着空白墙等到下一轮 30 分钟。
@@ -696,6 +701,51 @@ func (s *Server) StartIconWarm(ctx context.Context) {
 				delay = 30 * time.Minute
 			}
 			timer.Reset(delay)
+		}
+	}
+}
+
+// 空闲内存归还阈值：UI 空闲 ≥5min 才考虑归还；同一 UI 状态下最长 6h 再归还一次
+// （避免挂机整夜反复 FreeOSMemory）。
+const (
+	idleReclaimGate   = 5 * time.Minute
+	idleReclaimMaxGap = 6 * time.Hour
+	idleReclaimTick   = time.Minute
+)
+
+// shouldIdleReclaim 判定空闲归还循环本轮是否应归还（纯函数便于单测）：
+//   - UI 未达空闲门槛 → 不归还；
+//   - 自上次归还以来 UI 活动发生变化（lastUIRequest 改变）→ 至多归还一次；
+//   - 同一 UI 状态下距上次归还已满 idleReclaimMaxGap → 再归还一次。
+func shouldIdleReclaim(idle bool, curUI, lastUI int64, lastReclaim, now time.Time) bool {
+	if !idle {
+		return false
+	}
+	if curUI != lastUI {
+		return true
+	}
+	return now.Sub(lastReclaim) >= idleReclaimMaxGap
+}
+
+// idleMemReclaimLoop 每分钟 tick：UI 空闲后按 shouldIdleReclaim 归还空闲堆页。
+func (s *Server) idleMemReclaimLoop(ctx context.Context) {
+	ticker := time.NewTicker(idleReclaimTick)
+	defer ticker.Stop()
+	// 初始化：首轮预热刚回收过，记录当前 UI 状态与时刻，避免立刻重复归还。
+	lastUI := s.lastUIRequest.Load()
+	lastReclaim := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			curUI := s.lastUIRequest.Load()
+			if !shouldIdleReclaim(s.uiIdleFor(idleReclaimGate), curUI, lastUI, lastReclaim, now) {
+				continue
+			}
+			s.reclaimMemory("空闲后归还")
+			lastUI = curUI
+			lastReclaim = now
 		}
 	}
 }
@@ -785,6 +835,8 @@ func (s *Server) warmIconsPassApps(ctx context.Context, budget time.Duration, ap
 	log.Printf("[icon-warm] %d 个应用图标待预热（预算 %s）", len(pending), budget)
 	pctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	// 后台预热单轮 FPK 兜底下载预算（挂在单轮 ctx 上；按需请求无此值不受限）。
+	pctx = withFpkIconBudget(pctx, newFpkIconBudget())
 	sem := make(chan struct{}, iconWarmSem)
 	var wg sync.WaitGroup
 	hit := 0

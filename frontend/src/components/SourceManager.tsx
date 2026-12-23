@@ -24,6 +24,7 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 import { listSyncText } from '@/lib/probeTiming'
 import { toast } from 'sonner'
 import OfficialOAuthDialog from './OfficialOAuthDialog'
+import ScrollScrubber from './ScrollScrubber'
 import { SourceCareInline, SourceCareSecondLine } from './SourceCareBadges'
 
 interface SourceManagerProps {
@@ -33,6 +34,8 @@ interface SourceManagerProps {
   saveCounter?: number;
   /** 0.6.535（用户令）：行内「列表」按钮——跳到主页「全部」并只显示该源的应用 */
   onOpenSourceApps?: (src: SourceEntry) => void;
+  /** 设置页内容滚动容器：供应用源列表右侧固定 Scroll Scrubber 使用 */
+  scrollContainerRef?: React.RefObject<HTMLElement | null>;
 }
 
 /** 0.6.216 P1①：明文 http 源警示规则抽到 lib（官方源豁免，见 sourceWarnings） */
@@ -53,7 +56,7 @@ const overlapTone = (risk?: string): string =>
 
 const overlapPct = (v?: number): string => `${Math.round((v ?? 0) * 100)}%`
 
-const SourceManager: React.FC<SourceManagerProps> = ({ onCatalogChanged, saveCounter = 0, onOpenSourceApps }) => {
+const SourceManager: React.FC<SourceManagerProps> = ({ onCatalogChanged, saveCounter = 0, onOpenSourceApps, scrollContainerRef }) => {
   const [sources, setSources] = useState<SourceEntry[]>([]);
   const [loading, setLoading] = useState(true);
   // 0.6.346（用户令）：应用源搜索——列表卡前面加搜索框，输入即筛选，
@@ -997,6 +1000,13 @@ const SourceManager: React.FC<SourceManagerProps> = ({ onCatalogChanged, saveCou
         </p>
       ) : (
         <div className="space-y-2">
+          {scrollContainerRef && (
+            <ScrollScrubber
+              scrollerRef={scrollContainerRef}
+              itemSelector="[data-source-id]"
+              labelAttribute="data-source-label"
+            />
+          )}
           {srcMatches.map((src) => {
             const isOfficialSrc = src.id === 'fnos-official';
             const disabled = src.enabled === false;
@@ -1249,6 +1259,7 @@ const SourceManager: React.FC<SourceManagerProps> = ({ onCatalogChanged, saveCou
                 <div
                   key={src.id}
                   data-source-id={src.id}
+                  data-source-label={src.name}
                   className={`flex items-center gap-3 rounded-lg border bg-card/95 px-3 py-2 sm:bg-card/55 ${disabled ? 'opacity-55' : ''} ${srcJumpId === src.id ? 'border-primary/50 ring-2 ring-primary/40' : ''}`}
                 >
                   {rowContent}
@@ -1260,6 +1271,7 @@ const SourceManager: React.FC<SourceManagerProps> = ({ onCatalogChanged, saveCou
               <div
                 key={src.id}
                 data-source-id={src.id}
+                data-source-label={src.name}
                 ref={(el) => { rowElsRef.current[idx] = el; }}
                 onPointerDown={(e) => { if (!batchMode) onRowPointerDown(idx, e); }}
                 onPointerMove={(e) => { if (!batchMode) onRowPointerMove(idx, e); }}

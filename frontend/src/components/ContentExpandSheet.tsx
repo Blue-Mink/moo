@@ -2,6 +2,7 @@ import * as React from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
 
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import ScrollScrubber from './ScrollScrubber'
 import { cn } from '@/lib/utils'
 
 /**
@@ -46,6 +47,14 @@ export const ExpandButton: React.FC<{
  * 固定 92dvh 时短内容（更新日志几条）下面整块留白；改用 max-h 后由内容撑高、
  * 超过上限才封顶并由内容区滚动。
  */
+export interface ExpandScrubberConfig {
+  /** 阅读层内的条目选择器（例如 README 标题 / 更新日志版本条目） */
+  itemSelector: string
+  /** 条目上的标签属性；缺省时回退到条目的纯文本 */
+  labelAttribute?: string
+  maxTicks?: number
+}
+
 export const ContentExpandSheet: React.FC<{
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -54,7 +63,11 @@ export const ContentExpandSheet: React.FC<{
   /** 0.6.601：挂载容器（详情页 DialogContent）。不传则挂 body——那种情况下
    *  外层详情 Dialog 的滚动锁会拦掉 wheel/touchmove，滑动条拖不动。 */
   container?: HTMLElement | null
-}> = ({ open, onOpenChange, title, children, container }) => (
+  /** 可选：为展开阅读层启用右侧 Scroll Scrubber（README / 更新日志） */
+  scrubber?: ExpandScrubberConfig
+}> = ({ open, onOpenChange, title, children, container, scrubber }) => {
+  const scrollerRef = React.useRef<HTMLDivElement>(null)
+  return (
   <Sheet open={open} onOpenChange={onOpenChange}>
     <SheetContent
       side="bottom"
@@ -91,9 +104,22 @@ export const ContentExpandSheet: React.FC<{
         </button>
         <SheetTitle className="truncate text-sm font-medium">{title}</SheetTitle>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
         {children}
       </div>
+      {open && scrubber && (
+        <ScrollScrubber
+          scrollerRef={scrollerRef}
+          itemSelector={scrubber.itemSelector}
+          labelAttribute={scrubber.labelAttribute || 'data-scrub-label'}
+          maxTicks={scrubber.maxTicks ?? 160}
+          clipToItems={false}
+          requireListOverflow={false}
+          zIndex={95}
+          labelMode="section"
+        />
+      )}
     </SheetContent>
   </Sheet>
-)
+  )
+}

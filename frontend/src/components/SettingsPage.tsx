@@ -849,6 +849,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   const [tab, setTab] = useState<SettingsTab>(() =>
     initialTab && TABS.some(t => t.key === initialTab) ? (initialTab as SettingsTab) : 'system'
   );
+  // 设置页内容滚动容器（应用源列表 Scroll Scrubber 的固定锚点）
+  const contentScrollRef = useRef<HTMLDivElement>(null);
 
   // ── 排序（0.6.122）：dock 主导航 / 设置 tab ────────────────────────
   const [dockOrderArr, setDockOrderArr] = useState<string[]>([]);
@@ -2387,7 +2389,7 @@ mdsSim && "mds-sim")}>
               消失会改变内容区宽度（实测 766→756，卡片 718→708，抖动 10px）。
               scrollbar-gutter:stable 常驻预留滚动条槽 → 宽度恒定；移动端
               overlay 滚动条不占位，此属性无副作用。 */}
-          <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+          <div ref={contentScrollRef} className="flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
             style={saveDockH > 0 ? { paddingBottom: saveDockH } : undefined}>
             {tab === 'backup' ? (
               <div className="px-3 py-4 sm:px-6 sm:py-4 space-y-4">
@@ -2640,6 +2642,7 @@ mdsSim && "mds-sim")}>
                 <SourceManager
                   onCatalogChanged={onCatalogChanged}
                   saveCounter={saveCounter}
+                  scrollContainerRef={contentScrollRef}
                   onOpenSourceApps={(src) => {
                     // 0.6.535：先关设置再跳主页（关闭动画与列表筛选并行，无跳闪）
                     onOpenChange(false);
