@@ -53,6 +53,10 @@ func (c *mateConfig) logLines() int {
 const (
 	defaultMateChangelogURL = "https://raw.githubusercontent.com/Blue-Mink/moo/main/mate-changelog.md"
 	defaultMateIndexURL     = "https://raw.githubusercontent.com/Blue-Mink/moo/main/mate-default-index.json"
+	// 清单云端只读回退（仅官方默认地址启用；自定义 URL 不串源）。
+	defaultMateCloudBase         = "https://dev.285098.xyz"
+	defaultMateIndexCloudURL     = defaultMateCloudBase + "/api/mate/default-index"
+	defaultMateChangelogCloudURL = defaultMateCloudBase + "/api/mate/changelog"
 )
 
 // changelogURL 生效的更新日志清单地址。

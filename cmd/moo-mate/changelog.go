@@ -55,6 +55,7 @@ func parseLatestChangelog(text string) (version, body string) {
 
 // rawURLVariants 为 raw.githubusercontent.com 增加镜像候选（国内直连常失败）。
 func rawURLVariants(raw string) []string {
+	raw = strings.TrimSpace(raw)
 	out := []string{raw}
 	const prefix = "https://raw.githubusercontent.com/"
 	if !strings.HasPrefix(raw, prefix) {
@@ -65,6 +66,11 @@ func rawURLVariants(raw string) []string {
 	if len(parts) == 4 {
 		owner, repo, branch, path := parts[0], parts[1], parts[2], parts[3]
 		out = append(out, fmt.Sprintf("https://cdn.jsdelivr.net/gh/%s/%s@%s/%s", owner, repo, branch, path))
+	}
+	// 官方默认地址追加云端只读回退（自定义 URL 不串源）；放在 gh-proxy 前，
+	// 避免第三方代理慢/失效时把稳定回退拖到最后一档。
+	if raw == defaultMateChangelogURL {
+		out = append(out, defaultMateChangelogCloudURL)
 	}
 	out = append(out, "https://gh-proxy.com/"+raw)
 	return out
@@ -109,12 +115,17 @@ func (c *companion) mateChangelogCached(force bool) mateChangelogInfo {
 	}
 
 	info := mateChangelogInfo{URL: url, FetchedAt: time.Now().Unix()}
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	var lastErr string
 	for _, u := range rawURLVariants(url) {
-		body, err := fetchChangelogText(context.Background(), client, u)
+		body, err := fetchChangelogText(ctx, client, u)
 		if err != nil {
 			lastErr = err.Error()
+			if ctx.Err() != nil {
+				break
+			}
 			continue
 		}
 		ver, latest := parseLatestChangelog(body)

@@ -22,6 +22,21 @@ assert_no_stale_copy() {
 }
 error() { echo -e "\033[0;31m[ERROR]\033[0m $1" >&2; exit 1; }
 
+# 2026-12-24 事故（issue #45）：fnpack 只校验证书 Subject O=fnOS，自签 `Moo Test`
+# 也能通过 build，但 fnOS 1.2.1202 平台会校验到 `fnOS App Center CA` 信任链并拒装/拒升级。
+# 发布构建必须在实际构建 HOME 下导入用户提供的飞牛官方开发者证书。
+assert_official_signing_cert() {
+    local cert_status issuer_block subject_block
+    cert_status=$("$FNPACK" cert status 2>&1 || true)
+    issuer_block=$(printf '%s\n' "$cert_status" | awk '/^Issuer:/{f=1;next} /^[^[:space:]]/{f=0} f')
+    subject_block=$(printf '%s\n' "$cert_status" | awk '/^Subject:/{f=1;next} /^[^[:space:]]/{f=0} f')
+    if ! printf '%s\n' "$issuer_block" | grep -q 'CN: fnOS App Center CA' || ! printf '%s\n' "$subject_block" | grep -q 'O: fnOS'; then
+        printf '%s\n' "$cert_status" | head -25 >&2
+        error "发布构建必须使用飞牛官方开发者证书（Issuer 段 CN: fnOS App Center CA，Subject 段 O: fnOS）；当前证书不受平台信任。请检查 HOME=$HOME，使用用户提供的 developer.key/developer.crt 执行 fnpack cert import（导入到实际构建 HOME 的 fnpack 配置）。"
+    fi
+    info "签名证书: $(printf '%s\n' "$cert_status" | awk '/SHA256:/{print $2; exit}')（fnOS App Center CA 信任链）"
+}
+
 # 产物脱敏自检：二进制不得内嵌构建机绝对路径（缺 -trimpath 时会内嵌；
 # 该路径含本机用户名/工作区结构，公开 FPK 里不能出现）。
 assert_clean_binary() {
@@ -39,6 +54,7 @@ mkdir -p "$BUILD_DIR/tmp"
 
 # fnpack 存在性（复用 Moo 的 build/fnpack）
 [ -x "$FNPACK" ] || error "fnpack 缺失：$FNPACK（先跑一次 Moo 的 build.sh 下载）"
+assert_official_signing_cert
 
 # 版本号取自 manifest（单一事实源）
 VERSION=$(awk -F'= *' '/^version[ \t]*=/ {gsub(/ /,"",$2); print $2; exit}' "$FNOS_DIR/manifest")

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -57,6 +58,42 @@ func decodeDefaultIndex() (*indexDoc, error) {
 // fetchRemoteDefaultIndex 拉取远程「出厂默认应用列表」（0.2.37）。
 // 失败返回错误，由调用方回落到内置快照 —— 远程清单不可达不能挡住启动。
 func fetchRemoteDefaultIndex(ctx context.Context, client *http.Client, url string) (*indexDoc, error) {
+	return fetchRemoteDefaultIndexCandidates(ctx, client, defaultIndexURLCandidates(url))
+}
+
+// defaultIndexURLCandidates 出厂默认清单候选顺序：配置/官方 raw → 云端只读回退。
+// 只有官方默认地址才追加云端候选；用户自定义 URL 不串到官方清单。
+func defaultIndexURLCandidates(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	out := []string{raw}
+	if raw == defaultMateIndexURL {
+		out = append(out, defaultMateIndexCloudURL)
+	}
+	return out
+}
+
+// fetchRemoteDefaultIndexCandidates 依次尝试候选地址；单候选最多 10s，全部失败返回最后一个错误。
+func fetchRemoteDefaultIndexCandidates(ctx context.Context, client *http.Client, urls []string) (*indexDoc, error) {
+	var lastErr error
+	for _, u := range urls {
+		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		d, err := fetchRemoteDefaultIndexOne(attemptCtx, client, u)
+		cancel()
+		if err == nil {
+			return d, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("清单地址为空")
+	}
+	return nil, lastErr
+}
+
+func fetchRemoteDefaultIndexOne(ctx context.Context, client *http.Client, url string) (*indexDoc, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
