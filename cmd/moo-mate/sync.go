@@ -30,6 +30,8 @@ func (c *companion) runFullSync() (checked, updated int, err error) {
 
 	// 同一轮里同一来源仓库只扫一次：多应用共源时省掉重复的 release/文件树请求。
 	discCache := map[string][]discoveredApp{}
+	// 0.2.79：同一轮里同 URL / 同 sha256 的 FPK 只下载一次（多应用共源时避免重复整包流量）。
+	dcache := newInspectCache()
 	// 0.2.61b：整轮只在开头取一次索引代次。中途用户「清除同步索引」会推进代次，
 	// 本轮的任何写回都会比对失败并放弃 —— 否则清除后几十秒应用又被旧快照写回来。
 	gen := c.idx.generation()
@@ -39,7 +41,7 @@ func (c *companion) runFullSync() (checked, updated int, err error) {
 			continue
 		}
 		checked++
-		res, cerr := c.checkAppUpdateCoreCachedGen(ctx, ia, discCache, gen)
+		res, cerr := c.checkAppUpdateCoreCachedGenWith(ctx, ia, discCache, gen, dcache)
 		if cerr != nil {
 			// 检查失败也要留痕：界面据此显示琥珀感叹号（可点击重试）。
 			outs = append(outs, checkOutcome{Appname: ia.Appname, ErrMsg: cerr.Error()})

@@ -292,6 +292,11 @@ func (p *accProgress) done(name, appname, version, arch string, err error) {
 // 同名多架构 FPK（如 motrix 的 x86/arm 两包）同版本合并进 packages；primary 指向 x86。
 // p 为 nil 时等同原行为（不推送进度）。
 func (c *companion) discoverAccs(ctx context.Context, discovered []discoveredApp, raw, owner string, p *accProgress) (map[string]*buildAcc, []string) {
+	return c.discoverAccsCached(ctx, discovered, raw, owner, p, nil)
+}
+
+// discoverAccsCached 0.2.79：同轮同步共用下载缓存，避免同 URL/sha256 重复整包下载。
+func (c *companion) discoverAccsCached(ctx context.Context, discovered []discoveredApp, raw, owner string, p *accProgress, cache *inspectCache) (map[string]*buildAcc, []string) {
 	accs := map[string]*buildAcc{}
 	var skipped []string
 	total := len(discovered)
@@ -304,7 +309,7 @@ func (c *companion) discoverAccs(ctx context.Context, discovered []discoveredApp
 			break
 		}
 		p.start(i+1, total, d.Name)
-		meta, err := c.downloadAndInspect(ctx, d.DownloadURL)
+		meta, err := c.downloadAndInspectCached(ctx, d, cache)
 		if err != nil {
 			skipped = append(skipped, fmt.Sprintf("%s: %v", d.Name, err))
 			p.done(d.Name, "", "", "", err)
@@ -703,56 +708,142 @@ func (c *companion) runBuild(ctx context.Context, s *sseStream, raw, owner strin
 	return added, skipped, nil
 }
 
-// downloadAndInspect 下载 FPK 并解析 manifest。GitHub release 资产并发竞速
-// （镜像前缀 + 直连），首个 200 且可解析的候选胜出。
+// downloadAndInspect 下载 FPK 并解析 manifest。
 //
-// 加固：候选按 120ms 阶梯启动（避免 16 路并发抢同一份带宽）；首个成功即 cancel
-// 其余下载（否则败者会继续把整个包读完，白耗带宽/流量）；单候选 4 分钟上限。
+// 0.2.79：取消「11 路镜像并发整包竞速」——先用 Range 小探测并行选出一个可用候选，
+// 只对胜者做一次完整下载；失败才按顺序回退其余候选。探测只读极小前缀并立即取消，
+// 不会再出现一个 200MB 包被 11 个镜像同时从头下载的情况。
 func (c *companion) downloadAndInspect(ctx context.Context, u string) (*fpkMeta, error) {
-	cands := mirrorCandidates(u)
-	type result struct {
-		meta *fpkMeta
-		err  error
+	meta, _, err := c.downloadAndInspectLimit(ctx, u, 1<<30)
+	return meta, err
+}
+
+// downloadAndInspectLimit 同 downloadAndInspect，但把实际读取字节限制在 maxBytes 内并返回
+// 实际读取总数（含失败候选），供整轮 1GiB 预算严格记账。
+func (c *companion) downloadAndInspectLimit(ctx context.Context, u string, maxBytes int64) (*fpkMeta, int64, error) {
+	if maxBytes <= 0 || maxBytes > 1<<30 {
+		maxBytes = 1 << 30
 	}
-	raceCtx, cancel := context.WithCancel(ctx)
+	cands := mirrorCandidates(u)
+	if len(cands) == 0 {
+		return nil, 0, fmt.Errorf("无可用候选")
+	}
+	if len(cands) == 1 {
+		return c.tryDownloadCount(ctx, cands[0], maxBytes)
+	}
+	winner, probeErr := c.probeFastestCandidate(ctx, cands)
+	order := make([]int, 0, len(cands))
+	if winner >= 0 {
+		order = append(order, winner)
+	}
+	for i := range cands {
+		if i != winner {
+			order = append(order, i)
+		}
+	}
+	var lastErr error
+	var total int64
+	budgetHit := false
+	for _, i := range order {
+		rem := maxBytes - total
+		if rem <= 0 {
+			budgetHit = true
+			break
+		}
+		meta, n, err := c.tryDownloadCount(ctx, cands[i], rem)
+		total += n
+		if err == nil {
+			return meta, total, nil
+		}
+		lastErr = err
+		if n >= rem {
+			budgetHit = true
+			break
+		}
+	}
+	if budgetHit {
+		return nil, total, errInspectBudget
+	}
+	if lastErr == nil {
+		lastErr = probeErr
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("无可用候选")
+	}
+	return nil, total, lastErr
+}
+
+// probeFastestCandidate 并发做轻量 Range 探测，拿到第一个可用候选即取消其余探测。
+// 返回 -1 表示全部探测失败（仍会按顺序尝试完整下载，兼容不支持 Range 的镜像）。
+func (c *companion) probeFastestCandidate(ctx context.Context, cands []string) (int, error) {
+	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	ch := make(chan result, len(cands))
+	type probeResult struct {
+		idx int
+		err error
+	}
+	ch := make(chan probeResult, len(cands))
 	for i, cand := range cands {
-		go func(cand string, delay time.Duration) {
-			if delay > 0 {
-				select {
-				case <-time.After(delay):
-				case <-raceCtx.Done():
-					ch <- result{nil, raceCtx.Err()}
-					return
-				}
-			}
-			meta, err := c.tryDownload(raceCtx, cand)
-			ch <- result{meta, err}
-		}(cand, time.Duration(i)*120*time.Millisecond)
+		go func(i int, cand string) {
+			ch <- probeResult{idx: i, err: c.probeCandidate(pctx, cand)}
+		}(i, cand)
 	}
 	var lastErr error
 	for range cands {
 		r := <-ch
 		if r.err == nil {
 			cancel()
-			return r.meta, nil
+			return r.idx, nil
 		}
 		lastErr = r.err
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("无可用候选")
+	return -1, lastErr
+}
+
+// probeCandidate 只取响应头与前 1 字节就关闭连接，用来判断镜像是否可用。
+// 即便服务端忽略 Range 返回 200，也只读 1 字节即取消，不会拉完整包。
+func (c *companion) probeCandidate(ctx context.Context, u string) error {
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
 	}
-	return nil, lastErr
+	req.Header.Set("Accept", "application/octet-stream")
+	req.Header.Set("Range", "bytes=0-4095")
+	if tok := c.githubToken(); tok != "" && strings.Contains(u, "api.github.com") {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := c.httpc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("探测 HTTP %d", resp.StatusCode)
+	}
+	var one [1]byte
+	if _, err := io.ReadFull(resp.Body, one[:]); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (c *companion) tryDownload(ctx context.Context, u string) (*fpkMeta, error) {
+	meta, _, err := c.tryDownloadCount(ctx, u, 1<<30)
+	return meta, err
+}
+
+func (c *companion) tryDownloadCount(ctx context.Context, u string, maxBytes int64) (*fpkMeta, int64, error) {
+	if maxBytes <= 0 || maxBytes > 1<<30 {
+		maxBytes = 1 << 30
+	}
 	// 单候选 4 分钟：慢镜像不能吃掉整个任务预算（总预算 30 分钟见 handleBuild）。
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Accept", "application/octet-stream")
 	tok := c.githubToken()
@@ -761,13 +852,15 @@ func (c *companion) tryDownload(ctx context.Context, u string) (*fpkMeta, error)
 	}
 	resp, err := c.httpc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载 HTTP %d", resp.StatusCode)
+		return nil, 0, fmt.Errorf("下载 HTTP %d", resp.StatusCode)
 	}
-	return inspectFPK(io.LimitReader(resp.Body, 1<<30))
+	cr := &countingReader{r: io.LimitReader(resp.Body, maxBytes)}
+	meta, err := inspectFPK(cr)
+	return meta, cr.n, err
 }
 
 // handleAddDirect POST /api/add-direct：命中协议且不重复时，把仓库地址直接加为 Moo 源。
@@ -1532,6 +1625,11 @@ func (c *companion) checkAppUpdateCoreCached(ctx context.Context, ia *indexedApp
 // 会拿到清除后的新代次，于是写回成功 —— 清除依旧不彻底。0.2.61-test2 的实机强构造
 // 验证（motrix 置 0.0.1 → 同步中 clear）正是这样 FAIL 的：apps 由 0 变 1、motrix 2.0.5 被写回。
 func (c *companion) checkAppUpdateCoreCachedGen(ctx context.Context, ia *indexedApp, cache map[string][]discoveredApp, gen uint64) (*updateCheckResult, error) {
+	return c.checkAppUpdateCoreCachedGenWith(ctx, ia, cache, gen, nil)
+}
+
+// checkAppUpdateCoreCachedGenWith 0.2.79：额外接受同轮同步的 FPK 下载缓存。
+func (c *companion) checkAppUpdateCoreCachedGenWith(ctx context.Context, ia *indexedApp, cache map[string][]discoveredApp, gen uint64, dcache *inspectCache) (*updateCheckResult, error) {
 	src := strings.TrimSpace(ia.Source)
 	if src == "" {
 		return nil, fmt.Errorf("该应用无来源仓库，无法检查更新")
@@ -1557,12 +1655,24 @@ func (c *companion) checkAppUpdateCoreCachedGen(ctx context.Context, ia *indexed
 		return &updateCheckResult{updated: false, message: "上游 release 与仓库文件都没有 .fpk",
 			checkErr: "上游 release 与仓库文件都没有 .fpk"}, nil
 	}
-	// 单应用更新检查没必要下载整个仓库的包：文件名能对上 appname 的优先，
-	// 一个都对不上（文件名不含应用名）才回落到全量扫描。大仓库从这里省下大量流量。
-	discovered = filterCandidatesForApp(discovered, ia.Appname)
-	accs, _ := c.discoverAccs(ctx, discovered, ia.Source, repoOwner(ia.Source), nil)
+	// 单应用更新检查没必要下载整个仓库的包：先按当前文件名族/appname 精确过滤，
+	// 再用 release 元数据/当前文件名/摘要做「零下载」预检；只有确实可能更新的候选才下载。
+	discovered = filterCandidatesForAppCurrent(discovered, ia.Appname, currentAssetNames(ia))
+	discovered, _ = filterCandidatesUpToDate(discovered, ia)
+	if len(discovered) == 0 {
+		// 预检已证明没有可更新候选（同名/同摘要/同或旧 tag）；不要把被跳过的
+		// 更高版本号填进 LatestVersion，否则界面会出现「最新版本」却无更新的错位。
+		return &updateCheckResult{updated: false, from: ia.Version, to: ia.Version, message: "已是最新"}, nil
+	}
+	accs, skipped := c.discoverAccsCached(ctx, discovered, ia.Source, repoOwner(ia.Source), nil, dcache)
 	acc := accs[ia.Appname]
 	if acc == nil {
+		for _, msg := range skipped {
+			if strings.Contains(msg, errInspectBudget.Error()) {
+				return &updateCheckResult{updated: false, from: ia.Version,
+					message: "本轮下载预算已用尽，下一轮自动重试", checkErr: errInspectBudget.Error()}, nil
+			}
+		}
 		return &updateCheckResult{updated: false, message: "上游已不存在该应用",
 			checkErr: "上游仓库里已找不到该应用（可能改名或删库）"}, nil
 	}

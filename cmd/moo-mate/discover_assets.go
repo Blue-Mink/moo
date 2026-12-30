@@ -232,20 +232,180 @@ func normalizeAppToken(s string) string {
 // filterCandidatesForApp 单应用更新检查时只下载文件名可能对应 appname 的候选；
 // 一个都对不上（有些仓库文件名完全不含应用名）则原样返回，保持旧行为。
 func filterCandidatesForApp(items []discoveredApp, appname string) []discoveredApp {
+	return filterCandidatesForAppCurrent(items, appname, nil)
+}
+
+// filterCandidatesForAppCurrent 0.2.79：按「当前索引里该应用的真实文件名族」优先匹配。
+// 旧实现用 normalize 后的子串匹配，octop 会把 octop-native 的包也当成自己的候选，
+// 导致同仓每个应用都把全部 fpk 下载一遍。优先用当前 asset 的文件名族（去掉版本/架构
+// 后的稳定前缀）精确对齐；没有当前文件名时退回 appname 精确族。完全对不上再全量兜底。
+func filterCandidatesForAppCurrent(items []discoveredApp, appname string, currentNames []string) []discoveredApp {
 	key := normalizeAppToken(appname)
+	fams := make(map[string]bool, len(currentNames)+1)
+	for _, n := range currentNames {
+		if k := assetFamilyKey(n); k != "" {
+			fams[k] = true
+		}
+	}
+	// 同时保留 appname 精确族：上游改名（Octop-fnos-native → octop-native）时
+	// 仍能发现新版，又不会把 octop-native 混进 octop 的候选。
+	if key != "" {
+		fams[key] = true
+	}
+	if len(fams) > 0 {
+		hit := make([]discoveredApp, 0, len(items))
+		for _, it := range items {
+			if fams[assetFamilyKey(it.Name)] {
+				hit = append(hit, it)
+			}
+		}
+		if len(hit) > 0 {
+			return hit
+		}
+	}
 	if key == "" {
 		return items
 	}
 	hit := make([]discoveredApp, 0, len(items))
 	for _, it := range items {
-		if strings.Contains(normalizeAppToken(it.Name), key) {
+		if assetFamilyKey(it.Name) == key {
 			hit = append(hit, it)
 		}
 	}
-	if len(hit) == 0 {
-		return items
+	if len(hit) > 0 {
+		return hit
 	}
-	return hit
+	// 多段应用名（octop-native）与文件名带中间词（Octop-fnos-native）的兼容：
+	// 要求应用名各 token 按顺序出现在文件名 token 中，避免单 token 子串误命中。
+	appToks := splitAssetTokens(appname)
+	if len(appToks) > 1 {
+		for _, it := range items {
+			if containsTokenSubsequence(splitAssetTokens(it.Name), appToks) {
+				hit = append(hit, it)
+			}
+		}
+		if len(hit) > 0 {
+			return hit
+		}
+	}
+	return items
+}
+
+func containsTokenSubsequence(hay, needle []string) bool {
+	j := 0
+	for _, h := range hay {
+		if j < len(needle) && strings.EqualFold(h, needle[j]) {
+			j++
+		}
+	}
+	return j == len(needle)
+}
+
+// assetFamilyKey 取 FPK 文件名去掉版本号与架构后缀后的稳定「应用族」键。
+// Octop-fnos-native-arm64-1.0.3b4.fpk → octopfnosnative；
+// alist_3.65.0_x86.fpk → alist；fnmusic-ext-2.12.3-0.fpk → fnmusicext。
+func assetFamilyKey(name string) string {
+	base := strings.ToLower(strings.TrimSpace(name))
+	if i := strings.LastIndexAny(base, "/\\"); i >= 0 {
+		base = base[i+1:]
+	}
+	base = strings.TrimSuffix(base, ".fpk")
+	// 0.2.79 盲点修复：版本号可能出现在中间（yochacha-1.0.3-fnos-amd64），
+	// 只剥离尾部 token 会让不同版本得到不同族键，导致新版本被过滤掉。
+	if ver := versionFromFilename(base + ".fpk"); ver != "" {
+		if i := strings.LastIndex(base, ver); i >= 0 {
+			base = base[:i] + " " + base[i+len(ver):]
+		}
+	}
+	toks := splitAssetTokens(base)
+	orig := toks
+	for len(toks) > 0 {
+		last := toks[len(toks)-1]
+		if isArchToken(last) || isVersionishToken(last) || last == "v" {
+			toks = toks[:len(toks)-1]
+			continue
+		}
+		break
+	}
+	if len(toks) == 0 && len(orig) > 0 {
+		return orig[0]
+	}
+	return strings.Join(toks, "")
+}
+
+func splitAssetTokens(s string) []string {
+	var out []string
+	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			out = append(out, b.String())
+			b.Reset()
+		}
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+func isVersionishToken(t string) bool {
+	t = strings.ToLower(strings.TrimSpace(t))
+	if t == "" {
+		return false
+	}
+	if t[0] >= '0' && t[0] <= '9' {
+		// 纯数字或 3b4 这类版本段算版本；9router / 123pan 这类应用名保留。
+		sawDigit := false
+		for i := 0; i < len(t); i++ {
+			c := t[i]
+			if c >= '0' && c <= '9' {
+				sawDigit = true
+				continue
+			}
+			if c < 'a' || c > 'z' {
+				return false
+			}
+			if i+1 < len(t) && t[i+1] >= 'a' && t[i+1] <= 'z' {
+				return false
+			}
+		}
+		return sawDigit
+	}
+	for _, p := range []string{"v", "b", "rc", "beta", "alpha", "pre"} {
+		if strings.HasPrefix(t, p) && len(t) > len(p) && allDigits(t[len(p):]) {
+			return true
+		}
+	}
+	switch t {
+	case "final", "stable", "release", "beta", "alpha", "rc", "pre", "dev", "snapshot":
+		return true
+	}
+	return false
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isArchToken(t string) bool {
+	switch strings.ToLower(t) {
+	case "x86", "x64", "amd64", "arm", "arm64", "aarch64", "aarch", "universal", "all":
+		return true
+	}
+	return false
 }
 
 // appKeyFromFilename 从文件名推导「应用键」：去掉版本号与架构后缀。
@@ -361,6 +521,7 @@ func dedupMerged(items []releaseFPK, logf func(string, string)) []discoveredApp 
 		app := discoveredApp{
 			Name: it.name, Version: it.ver, DownloadURL: it.url, Size: it.size,
 			Changelog: it.changelog, UpdatedAt: it.updatedAt, Sha256: it.sha256,
+			VersionFromTag: it.verFromTag, FromRepo: it.fromRepo,
 		}
 		if pl, ok := prev[appKeyFromFilename(it.name)]; ok {
 			app.PrevVer, app.PrevAt, app.PrevNotes, app.PrevPkgs = prevFields(pl)

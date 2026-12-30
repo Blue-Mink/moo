@@ -46,6 +46,12 @@ type discoveredApp struct {
 	PrevAt    string
 	PrevNotes string
 	PrevPkgs  map[string]*appPackage // 历史版本按架构的下载信息
+
+	// 0.2.79：版本元数据来源标记。release tag 的版本可信（可直接判「未变」）；
+	// 仓库文件名推的版本只作提示，不能单独用来跳过下载（如 Octop-fnos-native-arm64-1.0.3b4
+	// 文件名是 1.0.3、manifest 是 1.0.304）。
+	VersionFromTag bool
+	FromRepo       bool
 }
 
 var ghRepoRe = regexp.MustCompile(`^(?:https?://)?(?:www\.)?github\.com/([^/]+)/([^/]+)/?`)
@@ -177,11 +183,12 @@ var reTagVersionSuffix = regexp.MustCompile(`(?i)(?:^|[-_/])v(\d+(?:\.\d+)+(?:[-
 
 // releaseFPK release 里一条 .fpk 资产（GitHub 统一中间形态）。
 type releaseFPK struct {
-	name     string
-	url      string
-	size     int64
-	ver      string // 从 tag / 文件名推导的版本（可能为空）
-	fromRepo bool   // true = 仓库文件树里的包，false = release 资产
+	name       string
+	url        string
+	size       int64
+	ver        string // 从 tag / 文件名推导的版本（可能为空）
+	fromRepo   bool   // true = 仓库文件树里的包，false = release 资产
+	verFromTag bool   // true = ver 来自 release tag（可信）；false = 文件名/未知
 
 	// 0.2.73：仅 release 通道有值（仓库文件树/Gitee 为空）。
 	changelog string
@@ -207,13 +214,15 @@ func dedupFPKs(items []releaseFPK) []discoveredApp {
 			}
 		}
 		best[it.name] = discoveredApp{
-			Name:        it.name,
-			Version:     it.ver,
-			DownloadURL: it.url,
-			Size:        it.size,
-			Changelog:   it.changelog,
-			UpdatedAt:   it.updatedAt,
-			Sha256:      it.sha256,
+			Name:           it.name,
+			Version:        it.ver,
+			DownloadURL:    it.url,
+			Size:           it.size,
+			Changelog:      it.changelog,
+			UpdatedAt:      it.updatedAt,
+			Sha256:         it.sha256,
+			VersionFromTag: it.verFromTag,
+			FromRepo:       it.fromRepo,
 		}
 		bestVer[it.name] = it.ver
 	}
@@ -261,7 +270,8 @@ func discoverFromRepoLog(ctx context.Context, rawURL, token string, httpc *http.
 					fpks++
 					relItems = append(relItems, releaseFPK{
 						name: a.Name, url: a.URL, size: a.Size, ver: ver,
-						changelog: notes, updatedAt: rel.PublishedAt, sha256: shaFromDigest(a.Digest),
+						verFromTag: ver != "",
+						changelog:  notes, updatedAt: rel.PublishedAt, sha256: shaFromDigest(a.Digest),
 					})
 				}
 			}
