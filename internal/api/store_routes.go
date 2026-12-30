@@ -691,6 +691,21 @@ func (s *Server) StartSourceAutoRefresh(ctx context.Context) {
 // 管线，均为就地升级保留 @appdata）。排除商店自身（moo，防自更新环）。
 // 单个失败不阻塞其余，该应用保留在「有更新」列表由用户手动处理；结果记
 // 日志（Moo 无 UI 时也能事后查 journal）。
+// autoUpdateTargetOfficial 判定自动更新卡片的通道是否应走官方 cloud 通道。
+// 必须与手动更新 appUpdateSSE 复用 planInstalledUpdate（源条目版本参与比较）：
+// 社区源目标 >= 平台目标（含相等）时手动/自动都走社区 FPK；只有平台目标严格
+// 更高（或 appcenter 跟踪应用有平台目标）才走官方通道。仅凭「展示版本 ==
+// 平台目标」反推会把「源目标 == 平台目标」误判为官方（2026-12-30 门 2 M-1）。
+func autoUpdateTargetOfficial(cardSource string, ia platform.InstalledApp, sourceVersion string, haveSourceEntry bool) bool {
+	if cardSource == OfficialSourceID {
+		return true
+	}
+	if !haveSourceEntry {
+		return false
+	}
+	return planInstalledUpdate(ia, sourceVersion).route == updateRouteOfficial
+}
+
 func (s *Server) autoUpdatePass(ctx context.Context) {
 	if !s.cfg().AutoUpdate {
 		return
@@ -700,21 +715,20 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 	depPolicy := autoUpdateDepPolicyOf(s.cfg().AutoUpdateDepPolicy)
 	winStart, winEnd := autoUpdateDepWindowOf(s.cfg().AutoUpdateWindowStart, s.cfg().AutoUpdateWindowEnd)
 	canStopDeps := depPolicy == depPolicyStop && inAutoUpdateWindow(time.Now(), winStart, winEnd)
-	// daemon 报 upgradeInfo 的应用 = 应用中心认定有官方可升级版本，
-	// 一律走平台 cloud 通道（与应用中心 UI 同源，保留 @appdata）；
-	// 其余（纯社区目录更新）走 FPK 升级管线。
-	officialUpgrade := map[string]bool{}
+	// 目录卡片展示目标如果是平台官方目标（applyPlatformUpgrades /
+	// applyPlatformUpdateAuthority 写入，且平台通道可执行），自动更新也必须
+	// 走平台 cloud 通道；其余（社区源自身目标）走 FPK 升级管线。与手动更新
+	// 共用同一判定，避免「卡片写官方目标、实际却走社区源/反之」。
+	installedByName := map[string]platform.InstalledApp{}
 	// autoFailed：平台自己已经标了「自动更新失败」的应用（wizardInfo 必填项、
 	// 依赖未停等都会落到这里）。平台权威信号，直接跳过、不重复踩一遍。
 	autoFailed := map[string]bool{}
 	if ias, err := platform.ListInstalled(ctx); err == nil {
 		for _, ia := range ias {
-			if ia.UpgradeInfo != nil && ia.UpgradeInfo.Version != "" {
-				// 0.6.684：daemon 已装名与目录条目名大小写可能不同，统一按小写键匹配。
-				officialUpgrade[strings.ToLower(ia.AppName)] = true
-				if ia.UpgradeInfo.AutoUpdateFailed {
-					autoFailed[strings.ToLower(ia.AppName)] = true
-				}
+			lower := strings.ToLower(ia.AppName)
+			installedByName[lower] = ia
+			if ia.UpgradeInfo != nil && ia.UpgradeInfo.Version != "" && ia.UpgradeInfo.AutoUpdateFailed {
+				autoFailed[lower] = true
 			}
 		}
 	}
@@ -744,11 +758,24 @@ func (s *Server) autoUpdatePass(ctx context.Context) {
 			src = a.UpdateFromSource // 0.6.272：跨源同宗更新，日志/通知显示真实安装源
 			display = a.AppName + "（来自 " + a.UpdateFromSource + " 源）"
 		}
+		official := a.Source == OfficialSourceID
+		if !official {
+			if ia, ok := installedByName[strings.ToLower(a.AppName)]; ok {
+				// 复用与手动更新相同的源条目解析（含跨源同宗 UpdateFromSource），
+				// 以源条目版本交给 planInstalledUpdate，避免源/平台目标相等时误判。
+				srcName, entry, rerr := s.resolveKey(a.Key)
+				if rerr == nil && entry != nil {
+					if _, instEntry, ierr := s.resolveInstallEntry(a.Key, srcName, entry); ierr == nil && instEntry != nil {
+						official = autoUpdateTargetOfficial(a.Source, ia, instEntry.Version, true)
+					}
+				}
+			}
+		}
 		jobs = append(jobs, job{
 			key: a.Key, appName: a.AppName, display: display, source: src,
 			target:   a.AvailableVersion,
 			sha:      a.Sha256,
-			official: a.Source == OfficialSourceID || officialUpgrade[strings.ToLower(a.AppName)],
+			official: official,
 			blocked:  autoUpdateBlockedReason(a.AppName, autoFailed, depPolicy, canStopDeps),
 		})
 	}

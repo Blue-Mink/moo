@@ -421,6 +421,61 @@ func platformWizardParams(in []panel.WizardParam) []platform.WizardParam {
 	return out
 }
 
+type updateRouteKind int
+
+const (
+	updateRouteCommunity updateRouteKind = iota
+	updateRouteOfficial
+	updateRouteBlocked
+)
+
+type installedUpdatePlan struct {
+	route  updateRouteKind
+	reason string
+}
+
+// planInstalledUpdate 把「卡片更新目标」和「点击更新实际动作」统一到同一
+// 判定源（#46/#47 根因：卡片可更新来自平台 upgradeInfo/规范卡合并，点更新
+// 却只拿社区源条目版本比较 → 409）。
+//
+//   - appcenter 跟踪的应用：只认 daemon 权威；有可执行的平台目标（带 sourceID
+//     且高于已装）走官方通道，否则不升级、明确提示去应用中心；
+//   - 手动 FPK：平台目标只有在高于源目标/源无更新且带 sourceID 时才成为展示
+//     目标，因此这种情况交官方通道；其余保留社区 FPK 更新；
+//   - 源条目版本不高于已装且无可用平台目标：返回可执行提示（刷新源/去应用中心），
+//     不再只给误导性的「没有可更新的更高版本」。
+func planInstalledUpdate(ia platform.InstalledApp, sourceVersion string) installedUpdatePlan {
+	platV, platOK := platformUpgradeTarget(ia)
+	if platformUpdateAuthorityTracked(ia) {
+		if platOK {
+			return installedUpdatePlan{route: updateRouteOfficial}
+		}
+		return installedUpdatePlan{
+			route: updateRouteBlocked,
+			reason: fmt.Sprintf("该应用由飞牛应用中心管理更新，当前没有可用的官方升级目标，请到应用中心升级（已装 %s，源条目 %s）",
+				ia.Version, sourceVersion),
+		}
+	}
+	sourceNewer := compareVersions(sourceVersion, ia.Version) > 0
+	if platOK && (!sourceNewer || compareVersions(platV, sourceVersion) > 0) {
+		return installedUpdatePlan{route: updateRouteOfficial}
+	}
+	if sourceNewer {
+		return installedUpdatePlan{route: updateRouteCommunity}
+	}
+	if ia.UpgradeInfo != nil && strings.TrimSpace(ia.UpgradeInfo.Version) != "" && strings.TrimSpace(ia.SourceID) == "" {
+		return installedUpdatePlan{
+			route: updateRouteBlocked,
+			reason: fmt.Sprintf("飞牛应用中心显示有更高版本 %s，但平台未提供应用源 ID，无法通过 Moo 升级；请到应用中心升级（当前 %s）",
+				strings.TrimSpace(ia.UpgradeInfo.Version), ia.Version),
+		}
+	}
+	return installedUpdatePlan{
+		route:  updateRouteBlocked,
+		reason: fmt.Sprintf("没有可更新的更高版本（已装 %s，源条目 %s）；请刷新应用源后重试", ia.Version, sourceVersion),
+	}
+}
+
 // appUpdateSSE POST /api/apps/{key}/update：官方应用走面板 cloud 通道，其余走 FPK 升级管线。
 func (s *Server) appUpdateSSE(w http.ResponseWriter, r *http.Request) {
 	if s.isOfficialKey(r.PathValue("key")) {
@@ -466,10 +521,22 @@ func (s *Server) appUpdateSSE(w http.ResponseWriter, r *http.Request) {
 	for _, ia := range installed {
 		if strings.EqualFold(ia.AppName, a.Name) {
 			found = true
-			if compareVersions(a.Version, ia.Version) <= 0 {
-				writeErr(w, http.StatusConflict, errors.New("没有可更新的更高版本"))
+			plan := planInstalledUpdate(ia, a.Version)
+			switch plan.route {
+			case updateRouteOfficial:
+				// 卡片展示目标是平台/官方升级（applyPlatformUpgrades /
+				// applyPlatformUpdateAuthority 写入），点击必须走官方通道；
+				// 继续走社区 FPK 会拿源条目版本比较并误报 409。
+				s.panelInstallSSE(w, r, "update")
+				return
+			case updateRouteBlocked:
+				// 目录展示与动作判定不一致时（旧缓存/平台目标无 sourceID），
+				// 顺手失效目录缓存，避免前端 reload 后仍看到假更新徽章。
+				s.invalidateCatalog()
+				writeErr(w, http.StatusConflict, errors.New(plan.reason))
 				return
 			}
+			// updateRouteCommunity：源条目版本高于已装，走 FPK 升级管线
 			break
 		}
 	}

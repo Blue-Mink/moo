@@ -1134,6 +1134,11 @@ func applyOfficialUpdateForInstalled(e *AppInfo, oa AppInfo) {
 // 只 OR 平台信号、不覆盖既有判定：平台未报更新时保持 0.6.59 规则
 // （官方卡只认官方目录版本、社区卡跨源最高版本），避免假更新；平台报的
 // 目标版本与既有 AvailableVersion 取高者。
+//
+// 社区卡上的平台目标必须可执行：官方通道要求平台安装记录带 sourceID
+// （UpgradeCloudWithScope 硬性要求），所以没有 sourceID / 目标不高于已装
+// 时不得把平台目标写到社区卡（否则卡片显示可更新、点击却 409）。带 sourceID
+// 的平台目标在 appUpdateSSE 会按目标来源转走官方通道，与卡片展示保持一致。
 func applyPlatformUpgrades(out []AppInfo, byName map[string]platform.InstalledApp) {
 	for i := range out {
 		a := &out[i]
@@ -1141,26 +1146,62 @@ func applyPlatformUpgrades(out []AppInfo, byName map[string]platform.InstalledAp
 			continue
 		}
 		ia, ok := byName[a.AppName]
-		if !ok || ia.UpgradeInfo == nil || ia.UpgradeInfo.Version == "" {
+		if !ok || ia.UpgradeInfo == nil || strings.TrimSpace(ia.UpgradeInfo.Version) == "" {
 			continue
 		}
-		uv := ia.UpgradeInfo.Version
+		uv := strings.TrimSpace(ia.UpgradeInfo.Version)
+		if uv == "" {
+			continue
+		}
+		if a.Source != OfficialSourceID {
+			var usable bool
+			uv, usable = platformUpgradeTarget(ia)
+			if !usable {
+				continue
+			}
+		}
+		applied := false
 		if a.AvailableVersion == "" || compareVersions(uv, a.AvailableVersion) > 0 {
 			a.HasUpdate = true
 			a.AvailableVersion = uv
+			applied = true
 		}
 		if a.LatestVersion == "" || compareVersions(uv, a.LatestVersion) > 0 {
 			a.LatestVersion = uv
 		}
-		if cl := normalizePlatformChangelog(ia.UpgradeInfo.ChangeLog); cl != "" {
-			if a.Changelog == "" {
-				a.Changelog = cl
-			}
-			if a.ReleaseNotes == "" {
-				a.ReleaseNotes = cl
+		// 社区卡仅在平台目标真正成为展示目标时借用官方更新说明；源条目
+		// 自己的目标胜出时不得混入官方 changeLog。
+		if a.Source == OfficialSourceID || applied {
+			if cl := normalizePlatformChangelog(ia.UpgradeInfo.ChangeLog); cl != "" {
+				if a.Changelog == "" {
+					a.Changelog = cl
+				}
+				if a.ReleaseNotes == "" {
+					a.ReleaseNotes = cl
+				}
 			}
 		}
 	}
+}
+
+// platformUpgradeTarget 返回社区卡可执行的平台官方升级目标。
+// 条件：安装记录带 sourceID（官方云通道必需）、upgradeInfo 版本有效且
+// 确实高于已装版本。不满足时返回 false，调用方按社区源自身更新判定。
+func platformUpgradeTarget(ia platform.InstalledApp) (string, bool) {
+	if strings.TrimSpace(ia.SourceID) == "" {
+		return "", false
+	}
+	if ia.UpgradeInfo == nil {
+		return "", false
+	}
+	uv := strings.TrimSpace(ia.UpgradeInfo.Version)
+	if uv == "" || strings.TrimSpace(ia.Version) == "" {
+		return "", false
+	}
+	if compareVersions(uv, ia.Version) <= 0 {
+		return "", false
+	}
+	return uv, true
 }
 
 // platformUpdateAuthorityTracked 报告 appcenter daemon 是否负责该已装应用的
@@ -1193,11 +1234,12 @@ func platformUpdateAuthorityTracked(ia platform.InstalledApp) bool {
 // 源的同作者更新；平台若给出 upgradeInfo，上游 applyPlatformUpgrades 已先 OR 进来。
 //
 // 收敛规则（对 appcenter 跟踪的应用）：
-//   - 官方目录可达（条目已被标 OfficialSourceID）→ applyOfficialUpdateForInstalled
-//     已按官方版本收敛，本函数跳过；
-//   - 断连（非官方卡）→ 更新判定完全交给 daemon 权威：有 upgradeInfo 才是真
-//     平台更新（目标强制为 daemon 版本，社区版本不得顶替）；无则清除社区版本
-//     驱动的假更新，bogus 高的 LatestVersion 回落已装版本。
+//   - 官方目录可达（条目已被标 OfficialSourceID）→ applyOfficialUpdateForInstalled /
+//     applyPlatformUpgrades 已按官方通道收敛，本函数跳过；
+//   - 官方目录断连（非官方卡）→ appcenter 跟踪的应用仍以 daemon 权威为准：
+//     有可执行的 upgradeInfo（带 sourceID 且高于已装）则目标强制为 daemon 版本，
+//     appUpdateSSE 会据此转官方通道；无则清除社区版本驱动的假更新，bogus 高的
+//     LatestVersion 回落已装版本。
 func applyPlatformUpdateAuthority(out []AppInfo, byName map[string]platform.InstalledApp) {
 	for i := range out {
 		a := &out[i]
@@ -1213,24 +1255,30 @@ func applyPlatformUpdateAuthority(out []AppInfo, byName map[string]platform.Inst
 			continue
 		}
 		if a.Source == OfficialSourceID {
-			// 官方目录可达，applyOfficialUpdateForInstalled 已收敛
+			// 官方目录可达，applyOfficialUpdateForInstalled / applyPlatformUpgrades 已收敛
 			continue
 		}
-		if ia.UpgradeInfo != nil && ia.UpgradeInfo.Version != "" {
-			// 真平台更新：目标强制为 daemon 权威版本（社区同名更高版本顶替）
-			uv := ia.UpgradeInfo.Version
+		if uv, ok := platformUpgradeTarget(ia); ok {
 			a.HasUpdate = true
 			a.AvailableVersion = uv
 			if a.LatestVersion == "" || compareVersions(uv, a.LatestVersion) > 0 {
 				a.LatestVersion = uv
 			}
-		} else {
-			// 无 daemon 升级目标：社区同名版本不构成更新，清除假更新
-			a.HasUpdate = false
-			a.AvailableVersion = ""
-			if a.InstalledVersion != "" && compareVersions(a.LatestVersion, a.InstalledVersion) > 0 {
-				a.LatestVersion = a.InstalledVersion
+			if cl := normalizePlatformChangelog(ia.UpgradeInfo.ChangeLog); cl != "" {
+				if a.Changelog == "" {
+					a.Changelog = cl
+				}
+				if a.ReleaseNotes == "" {
+					a.ReleaseNotes = cl
+				}
 			}
+			continue
+		}
+		// 无可执行的平台升级目标：社区同名版本不构成更新，清除假更新
+		a.HasUpdate = false
+		a.AvailableVersion = ""
+		if a.InstalledVersion != "" && compareVersions(a.LatestVersion, a.InstalledVersion) > 0 {
+			a.LatestVersion = a.InstalledVersion
 		}
 	}
 }

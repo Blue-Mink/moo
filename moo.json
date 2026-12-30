@@ -23,6 +23,24 @@
    "bug_report_url": "https://github.com/Blue-Mink/moo/issues",
    "license": "MIT",
    "releases": {
+    "0.6.688": {
+     "updated_at": "2026-12-30T14:31:30+08:00",
+     "changelog": "- 各位moo的用户们！感谢你们在使用过程中遇到的问题给予积极反馈，moo将一一进行修复并调试优化。开发机因中途调试出现故障，导致更新时间推迟，让你们久等了！！！\n- 更新检测：社区卡片的更新目标与手动/自动更新统一判定；平台目标仅在带安装来源且确实高于已装版本时生效，无可用官方目标时明确提示，不再出现“显示可更新、点击却提示无更高版本”。\n- 更新提示：源条目落后于已装版本时提示刷新应用源并自动失效目录缓存；社区卡片不再借用未生效的平台更新日志。\n- 自更新兜底：新增独立边缘探测通道，GitHub API 与镜像均不可用时仍可发现新版本与更新日志；不采信云端下载地址，安装包继续强制内嵌公钥与 SHA-256 双重校验。\n- 构建签名：发布构建增加飞牛官方开发者证书校验（fnOS App Center CA），非官方信任链直接失败，防止误用自签证书。",
+     "packages": {
+      "x86": {
+       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.688/moo_0.6.688_x86.fpk",
+       "sha256": "242094bc06a1e206b77fe24e9988fdb7b5d692890feb450815c30bb621974a26",
+       "size": 5937357,
+       "size_mb": 5.66
+      },
+      "arm": {
+       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.688/moo_0.6.688_arm.fpk",
+       "sha256": "6e16246796c18419baae0726eca9556263678ea9991b5d76f371956fc7087890",
+       "size": 5433824,
+       "size_mb": 5.18
+      }
+     }
+    },
     "0.6.687": {
      "updated_at": "2026-12-23T08:38:46+08:00",
      "changelog": "- 性能与资源：后台缓存合并写入，首轮预热后及长时间空闲归还内存；图标后台预热限每轮 2 个整包（≤24MiB），预算耗尽不写失败缓存，按需加载不受限。\n- 界面体验：应用源列表及详情页 README / 更新日志展开层新增 Scroll Scrubber，拖动时气泡精准对应当前项，适配桌面与移动端。",
@@ -40,27 +58,9 @@
        "size_mb": 5.16
       }
      }
-    },
-    "0.6.686": {
-     "updated_at": "2026-12-21T19:34:00+08:00",
-     "changelog": "- 安全防护：外链抓取与重定向逐跳校验，阻断经应用源或镜像访问内网与回环地址；README、图标与预览图按内容强制安全 MIME，避免同源网页脚本执行\n- 安全防护：代理地址不再接受内嵌账号凭据，日志与备份自动脱敏；新增 CSP 违规上报与可选强制模式，统一响应补充防嗅探、同源嵌入和来源保护头，外链 README 图片正常显示\n- 下载与后台流量：aria2 多连接下载统一经受保护本机代理出站、失败回退内置单连接；源探测与预热仅在页面活跃时运行、空闲降频、失败项独立退避，README/预览/图标缓存分桶并去除无用整包下载\n- 加载体验：目录重建或平台目录较慢时优先沿用上次成功目录与已装应用快照，避免首屏与图标加载被阻塞约 2 秒\n- 更新检测：修复手动安装的第三方应用被平台清单误判为平台跟踪、版本被压回旧版而无法显示更新的问题",
-     "packages": {
-      "x86": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.686/moo_0.6.686_x86.fpk",
-       "sha256": "a9ccfa8e3f0a06a9a6c1c108c384a6c0b496582c9f790db730161e11626dbee0",
-       "size": 5916694,
-       "size_mb": 5.64
-      },
-      "arm": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.686/moo_0.6.686_arm.fpk",
-       "sha256": "4d28a2ce71f408b147214d42af2026844945a9e2fbeaa195aad5aa891625c8d1",
-       "size": 5411275,
-       "size_mb": 5.16
-      }
-     }
     }
    },
-   "sha256": "97b1c3830a72f0d7a8307a32de45abe001bc2dc11763d0b697fa0561a48d453d",
+   "sha256": "242094bc06a1e206b77fe24e9988fdb7b5d692890feb450815c30bb621974a26",
    "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos/ICON.PNG",
    "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/README.md",
    "labels": "系统工具",
@@ -72,12 +72,12 @@
    ],
    "download_count": 0,
    "first_release_at": "2026-09-26T08:39:41+08:00",
-   "updated_at": "2026-12-23T08:38:46+08:00",
-   "version": "0.6.687",
-   "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.687/moo_0.6.687_x86.fpk",
-   "size": 5925094,
+   "updated_at": "2026-12-30T14:31:30+08:00",
+   "version": "0.6.688",
+   "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.688/moo_0.6.688_x86.fpk",
+   "size": 5937357,
    "service_port": "38100",
-   "size_mb": 5.65,
+   "size_mb": 5.66,
    "changelog": ""
   },
   "moo-mate": {

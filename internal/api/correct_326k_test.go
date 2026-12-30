@@ -178,7 +178,8 @@ func TestCorrect326K_IgnoredSuppressesCorrection(t *testing.T) {
 
 // ── 5) 与平台升级信号叠加（applyPlatformUpgrades 在纠正之后） ───────────────
 func TestCorrect326K_PlatformUpgradeAfterCorrection(t *testing.T) {
-	// ① 平台目标更高 → 胜出
+	// ① 手动 FPK 无 sourceID：平台目标无法走官方云通道，不得覆盖社区源纠正目标
+	//（#46/#47：旧行为会显示 3.1.0、点更新却只按源条目 2.5.0/更低版本判断）。
 	s := c326kServer(t, "2.5.0")
 	out := c326kCards("2.5.0")
 	s.applyUpstreamLineage(out)
@@ -187,12 +188,14 @@ func TestCorrect326K_PlatformUpgradeAfterCorrection(t *testing.T) {
 		UpgradeInfo: &platform.UpgradeInfo{Version: "3.1.0"},
 	}}
 	c326kTail(s, out, byName, "strict", true, nil)
-	if out[0].AvailableVersion != "3.1.0" || !out[0].HasUpdate {
-		t.Fatalf("平台更高目标应胜出：%#v", out[0])
+	if out[0].AvailableVersion != "2.5.0" || !out[0].HasUpdate {
+		t.Fatalf("无 sourceID 的平台目标不得覆盖社区纠正目标：%#v", out[0])
+	}
+	if out[0].LatestVersion != "1.9.0" {
+		t.Fatalf("无 sourceID 的平台目标也不得抬高 LatestVersion：%q", out[0].LatestVersion)
 	}
 
-	// ② 平台目标低于纠正目标 → 不得把目标改小；但 LatestVersion 会被平台抬高
-	//（现状：latest_version < available_version，见报告盲点 K4）
+	// ② 平台目标更低：同样不得把目标改小；也不得把 LatestVersion 改成平台旧版本
 	out = c326kCards("2.5.0")
 	s.applyUpstreamLineage(out)
 	byName = map[string]platform.InstalledApp{"app-a": {
@@ -203,8 +206,8 @@ func TestCorrect326K_PlatformUpgradeAfterCorrection(t *testing.T) {
 	if out[0].AvailableVersion != "2.5.0" {
 		t.Fatalf("平台更低目标不得降级纠正目标：%#v", out[0])
 	}
-	if out[0].LatestVersion != "2.0.0" {
-		t.Fatalf("现状：LatestVersion 被平台抬高为 2.0.0（< available 2.5.0）：%q", out[0].LatestVersion)
+	if out[0].LatestVersion != "1.9.0" {
+		t.Fatalf("平台旧目标不得改写 LatestVersion，实际 %q", out[0].LatestVersion)
 	}
 }
 

@@ -110,6 +110,11 @@ var (
 	// 顶层 apps.moo.version 跟版，releases.<ver>.packages 里有 download_url/sha256；
 	// FnDepot 的 fnpack.json 只是转发副本，上游索引更直接。
 	selfUpdateSelfIndexURL = "https://raw.githubusercontent.com/Blue-Mink/moo/main/moo.json"
+	// M1（下一版）：ESA 云函数公开只读兜底。主通道/本地 GitHub/FnDepot 全失效时，
+	// 从独立边缘节点读取 Moo 最新版本与 changelog；只取版本号与更新日志，
+	// FPK/侧车 URL 仍按官方发布约定由 selfUpdateFallbackAsset 构造，
+	// 最终下载必须通过内嵌 minisign 公钥 + sha256 fail-closed。
+	selfUpdateCloudLatestURL = "https://dev.285098.xyz/api/latest"
 )
 
 // 自更新签名公钥（minisign，0.6.329 起）：go:embed 内嵌，验签不联网取公钥
@@ -298,13 +303,16 @@ func (p *selfUpdateProbe) probe(force bool) (tag, assetURL, asset, shaURL, minis
 //     会持续吐旧 404；FnDepot 仓 7 月起公开、全国客户端天天在拉）；
 //     3.（0.6.300）FnDepot 源经用户配置的 GitHub 加速镜像（gh-proxy 系与
 //     GitHub 非同网，直连断流时通常仍可达；镜像不代传 302，只用于 raw）。
+//     M1（下一版）：API 失败后先试 ESA 云函数 /api/latest（版本号 + changelog；
+//     下载/侧车 URL 仍由 selfUpdateFallbackAsset 派生，不信任云端 URL），失败再走
+//     web / moo.json / 索引镜像 / FnDepot / FnDepot 镜像。
 //
 // 兜底通道只能拿到 tag → 资产 URL 按官方命名约定（moo_{ver}_x86.fpk）
 // 构造，无 .sha256 侧车 → 因 fail-closed（0.6.328 W3）自更新将拒绝。
 // 返回值 rateLimitUntil：403 且响应带 x-ratelimit-reset 时为其时刻（+1min
 // 余量），调用方在此之前不再打 API。
 // body = release 正文（更新日志，0.6.311：设置页更新确认弹窗展示）；
-// 仅 API 主通道有值，web/FnDepot 兜底通道为空（调用方优雅降级）。
+// API 主通道与 M1 云端兜底有值，其余版本号兜底通道为空（调用方优雅降级）。
 // selfUpdateTokenHost 允许携带 token 的 URL 前缀。生产恒为官方 API；单测可覆写，
 // 用来验证「只发官方域」与「401 自动退回匿名」两条安全/健壮性契约。
 var selfUpdateTokenHost = "https://api.github.com/"
@@ -443,6 +451,16 @@ func (s *Server) doProbe() (tag, assetURL, asset, shaURL, minisigURL, body strin
 		}
 	}
 
+	// 兜底 C（M1，下一版）：ESA 云函数公开只读兜底。主 API 失败（限流/出网受限）
+	// 时从独立边缘节点拿版本号与 changelog；资产 URL 仍按官方发布约定派生，
+	// 下载仍由内嵌 minisign + sha256 把关，云端响应里的 URL 一概不采信。
+	ctag, cbody, cerr := s.probeCloudLatest()
+	if cerr == nil {
+		log.Printf("[selfupdate] API 通道失败（%v），云端兜底命中 v%s（changelog %d 字节）", apiErr, ctag, len(cbody))
+		assetURL, asset := s.selfUpdateFallbackAsset(ctag)
+		return ctag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", cbody, rateLimitUntil, nil
+	}
+
 	// 兜底 1：web 通道 302
 	wtag, werr := s.probeWebLatest()
 	if werr == nil {
@@ -482,8 +500,8 @@ func (s *Server) doProbe() (tag, assetURL, asset, shaURL, minisigURL, body strin
 		return mtag, assetURL, asset, assetURL + ".sha256", assetURL + ".minisig", "", rateLimitUntil, nil
 	}
 	return "", "", "", "", "", "", rateLimitUntil,
-		fmt.Errorf("%w（web 兜底: %v；moo.json 索引: %v；索引镜像: %v；FnDepot 源: %v；FnDepot 镜像: %v）",
-			apiErr, werr, ierr, imerr, jerr, merr)
+		fmt.Errorf("%w（云端兜底: %v；web 兜底: %v；moo.json 索引: %v；索引镜像: %v；FnDepot 源: %v；FnDepot 镜像: %v）",
+			apiErr, cerr, werr, ierr, imerr, jerr, merr)
 }
 
 // probeWebLatest 经 github.com web 通道的 302 重定向取最新 release tag：
@@ -521,6 +539,75 @@ func (s *Server) probeWebLatest() (string, error) {
 		return "", fmt.Errorf("web 探测: 重定向目标不是 Moo 版本 tag（%q，疑似同仓其它应用抢占 latest）", segs[len(segs)-1])
 	}
 	return tag, nil
+}
+
+// probeCloudLatest（M1）从 ESA 公开云函数读取 Moo 最新版本与更新日志。
+// 安全边界：只接受 ok=true、app=moo、未过期且非回退的 Moo 版本号；不信任
+// 响应里的任何下载 URL（FPK/侧车 URL 始终由 selfUpdateFallbackAsset 按官方
+// 发布约定派生）。下载后仍强制 minisign + sha256 fail-closed，因此云端只能
+// 影响「探测到哪个版本/展示什么日志」，不能影响「安装哪个包」。
+func (s *Server) probeCloudLatest() (tag, body string, err error) {
+	if s != nil && s.cfg() != nil {
+		if strings.TrimSpace(s.cfg().SelfUpdateBase) != "" || strings.TrimSpace(s.cfg().SelfUpdateRepo) != "" {
+			return "", "", errors.New("云端兜底探测失败: 自定义发布端点不启用")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), selfDlTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, selfUpdateCloudLatestURL, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("云端兜底探测失败: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := netx.NewClient(selfDlTimeout).Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("云端兜底探测失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return "", "", fmt.Errorf("云端兜底探测失败: HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", "", fmt.Errorf("云端兜底探测失败: %w", err)
+	}
+	var c struct {
+		OK        bool   `json:"ok"`
+		App       string `json:"app"`
+		Version   string `json:"version"`
+		Tag       string `json:"tag"`
+		Changelog string `json:"changelog"`
+		Source    string `json:"source"`
+		Stale     bool   `json:"stale"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return "", "", fmt.Errorf("云端兜底探测失败: %w", err)
+	}
+	if !c.OK {
+		return "", "", errors.New("云端兜底探测失败: ok=false")
+	}
+	if strings.TrimSpace(c.App) != storeSelfAppName {
+		return "", "", fmt.Errorf("云端兜底探测失败: app=%q", c.App)
+	}
+	if c.Stale {
+		return "", "", errors.New("云端兜底探测失败: 数据已过期")
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Source), "fallback") {
+		return "", "", fmt.Errorf("云端兜底探测失败: source=%q", c.Source)
+	}
+	tag = strings.TrimPrefix(strings.TrimSpace(c.Tag), "v")
+	ver := strings.TrimSpace(c.Version)
+	if tag == "" {
+		tag = ver
+	}
+	if ver != "" && tag != ver {
+		return "", "", fmt.Errorf("云端兜底探测失败: tag/version 不一致（%q/%q）", c.Tag, c.Version)
+	}
+	if !isMooVersionTag(tag) {
+		return "", "", fmt.Errorf("云端兜底探测失败: 非 Moo 版本 %q", c.Tag)
+	}
+	return tag, c.Changelog, nil
 }
 
 // probeSelfIndexLatest 兜底 2（0.6.371）：读 Moo 自索引 moo.json 的

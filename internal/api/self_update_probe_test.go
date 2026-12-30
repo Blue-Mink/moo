@@ -21,16 +21,18 @@ import (
 // setProbeBases 覆写探测入口（api/web/fnDepot 源），返回还原函数。
 func setProbeBases(api, web, fd string) func() {
 	oldAPI, oldWeb, oldFD := selfUpdateAPIBase, selfUpdateWebBase, selfUpdateFnDepotURL
-	oldIdx := selfUpdateSelfIndexURL
+	oldIdx, oldCloud := selfUpdateSelfIndexURL, selfUpdateCloudLatestURL
 	selfUpdateAPIBase = api
 	selfUpdateWebBase = web
 	selfUpdateFnDepotURL = fd
 	// 0.6.371：moo.json 自索引默认指向不可达地址（不触外网）；需要覆盖该分支的
 	// 用例再用 setSelfIndexBase 单独覆写。
 	selfUpdateSelfIndexURL = "http://127.0.0.1:1/moo.json"
+	// M1：云端兜底同样默认不可达，避免单测触外网；需要覆盖时用 setCloudBase。
+	selfUpdateCloudLatestURL = "http://127.0.0.1:1/api/latest"
 	return func() {
 		selfUpdateAPIBase, selfUpdateWebBase, selfUpdateFnDepotURL = oldAPI, oldWeb, oldFD
-		selfUpdateSelfIndexURL = oldIdx
+		selfUpdateSelfIndexURL, selfUpdateCloudLatestURL = oldIdx, oldCloud
 	}
 }
 
@@ -142,6 +144,7 @@ func TestDoProbeAllChannelsFail(t *testing.T) {
 		t.Fatal("want error, got nil")
 	}
 	if !strings.Contains(err.Error(), "HTTP 500") ||
+		!strings.Contains(err.Error(), "云端兜底") ||
 		!strings.Contains(err.Error(), "web 兜底") ||
 		!strings.Contains(err.Error(), "moo.json 索引") ||
 		!strings.Contains(err.Error(), "索引镜像") ||

@@ -81,9 +81,28 @@ fnpack_signed() {
         *) return 1 ;;
     esac
 }
+# 2026-12-24 事故（issue #45）：fnpack 只校验证书 Subject O=fnOS，自签 `Moo Test`
+# 也能通过 build，但 fnOS 1.2.1202 平台会校验到 `fnOS App Center CA` 信任链并拒装/拒升级。
+# 发布构建必须在实际构建 HOME 下导入用户提供的飞牛官方开发者证书。
+assert_official_signing_cert() {
+    local cert_status issuer_block subject_block
+    cert_status=$("$FNPACK" cert status 2>&1 || true)
+    # 只校验 Issuer 段（不能整段 grep：自签证书把 Subject CN 写成同名即可绕过）。
+    issuer_block=$(printf '%s\n' "$cert_status" | awk '/^Issuer:/{f=1;next} /^[^[:space:]]/{f=0} f')
+    subject_block=$(printf '%s\n' "$cert_status" | awk '/^Subject:/{f=1;next} /^[^[:space:]]/{f=0} f')
+    if ! printf '%s\n' "$issuer_block" | grep -q 'CN: fnOS App Center CA' || ! printf '%s\n' "$subject_block" | grep -q 'O: fnOS'; then
+        printf '%s\n' "$cert_status" | head -25 >&2
+        error "发布构建必须使用飞牛官方开发者证书（Issuer 段 CN: fnOS App Center CA，Subject 段 O: fnOS）；当前证书不受平台信任。请检查 HOME=$HOME，使用用户提供的 developer.key/developer.crt 执行 fnpack cert import（导入到实际构建 HOME 的 fnpack 配置）。"
+    fi
+    info "签名证书: $(printf '%s\n' "$cert_status" | awk '/SHA256:/{print $2; exit}')（fnOS App Center CA 信任链）"
+}
 if fnpack_signed; then
     info "fnpack $FNPACK_VER（支持包签名）"
+    assert_official_signing_cert
 else
+    if [ "${MOO_RELEASE:-0}" = "1" ]; then
+        error "发布构建（MOO_RELEASE=1）需要 fnpack 1.3.3+ 以产出自签名包，当前 $FNPACK_VER"
+    fi
     warn "fnpack $FNPACK_VER 不支持包签名（需 1.3.3+），产物将为 unsigned"
 fi
 
