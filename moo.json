@@ -95,8 +95,8 @@
    "license": "MIT",
    "releases": {
     "0.2.78": {
-     "updated_at": "2026-12-30T15:23:22+08:00",
-     "changelog": "## 0.2.78\n- 默认应用清单与更新日志新增云端只读回退：GitHub raw / jsDelivr 不可用时自动切换，自定义地址不受影响",
+     "updated_at": "2026-12-30T16:08:31+08:00",
+     "changelog": "- 默认应用清单与更新日志新增云端只读回退：GitHub raw / jsDelivr 不可用时自动切换，自定义地址不受影响",
      "packages": {
       "x86": {
        "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.78/moo-mate_0.2.78_x86.fpk",
