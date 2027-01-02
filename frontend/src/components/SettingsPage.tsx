@@ -48,6 +48,7 @@ import DepAllowPickerDialog from './DepAllowPickerDialog'
 import FpkDownloads from './FpkDownloads'
 // 0.6.325 C1：卷显示名优先级（友好名 · /volN → 存储空间 N · /volN）
 import { volumeOptionLabel } from '../lib/volumeLabel'
+import AboutThanksCard from './AboutThanksCard'
 
 // 已装应用更新策略（0.6.272）：横排切换
 // 0.6.284（用户定稿）：档位命名 严格/同源/同宗 → 严格/友好/宽松（语义不变，仅更口语）
@@ -779,51 +780,9 @@ const AboutTab: React.FC = () => {
         </div>
       </div>
 
-      {/* 致谢（0.6.131 用户定稿；0.6.137 标题互换；0.6.138 整体优化用户定稿）：
-          血缘收敛去功能宣传 /「反编译」柔化为「参考实现」/ fn-knock 参考范围补全
-          （通知事件中心形式 + 设置备份模型）/ 补 GitHub 加速镜像维护者 /
-          补人机协作开发一句（不带版本号）/ 末尾补许可声明 */}
-      <div className="bg-card/95 sm:bg-card/55 sm:backdrop-blur-xl rounded-[18px] border border-white/10 shadow-appstore px-4 py-4 space-y-3">
-        <div className="text-base font-semibold text-center">Moo is more</div>
-        <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
-          <p className="py-0.5 text-center text-[13px] font-medium tracking-wide text-foreground/80">致谢</p>
-          <p>
-            Moo 由开源项目{' '}
-            <a href="https://github.com/conversun/fnos-apps" target="_blank" rel="noreferrer" className="text-primary hover:underline">conversun/fnos-apps</a>
-            {' '}发展而来：初版 Blue-Mink/New-Store 在其上重构了前端 UI，Moo 在此基础上持续演进。
-          </p>
-          <p>
-            感谢{' '}
-            <a href="https://github.com/EWEDLCM/FnDepot" target="_blank" rel="noreferrer" className="text-primary hover:underline">EWEDLCM/FnDepot</a>
-            {' '}应用仓库，部分内容优化参考了 FnDepot 应用的实现；同时感谢 FnDepot V1 / V2 源的开发者们。
-          </p>
-          <p>
-            感谢 kci-lnk 的{' '}
-            <a href="https://github.com/kci-lnk/fn-knock-turborepo" target="_blank" rel="noreferrer" className="text-primary hover:underline">fn-knock</a>
-            {' '}项目，通知事件中心与设置备份的形式参考了它。
-          </p>
-          <p>
-            感谢{' '}
-            <a href="https://github.com/SwrodKing" target="_blank" rel="noreferrer" className="text-primary hover:underline">@SwrodKing</a>
-            {' '}（早期贡献者），多项体验改进与加速源能力源自他的提交。
-          </p>
-          <p>
-            感谢{' '}
-            <a href="https://github.com/kspeeder/docker_kspeeder" target="_blank" rel="noreferrer" className="text-primary hover:underline">KSpeeder</a>
-            {' '}项目，Moo「Docker 镜像加速」中的本地镜像缓存加速由它的独立应用提供。
-          </p>
-          <p>
-            感谢飞牛团队构建的 fnOS 系统与开放的应用生态，以及 GitHub 加速源与 Docker 镜像加速源的维护者们
-            （Moo 的分发、源同步与镜像拉取都离不开它们）。
-          </p>
-          <p>Moo 由人类与 AI 协作开发。</p>
-          <p>
-            感谢所有投身飞牛应用生态的开发者、爱好者与项目测试者——Moo 的每个版本迭代都来自你们的反馈，
-            感谢你们为爱发电。
-          </p>
-          <p className="pt-1 text-center text-[11px] text-muted-foreground/70">开源许可：MIT · © 2026 Blue-Mink</p>
-        </div>
-      </div>
+      {/* 致谢（0.6.131 用户定稿；0.6.137 标题互换；0.6.138 整体优化用户定稿；
+          0.6.689 用户确认改读远程清单 thanks.md，不可达时后端回内嵌兜底） */}
+      <AboutThanksCard thanks={info?.thanks} />
     </div>
   );
 };

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Blue-Mink/moo/releases/latest"><img alt="FPK" src="https://img.shields.io/badge/FPK-0.6.688-2563eb?style=flat-square"></a>
+  <a href="https://github.com/Blue-Mink/moo/releases/latest"><img alt="FPK" src="https://img.shields.io/badge/FPK-0.6.689-2563eb?style=flat-square"></a>
   <img alt="Go" src="https://img.shields.io/badge/Go-single_binary-00add8?style=flat-square&logo=go&logoColor=white">
   <img alt="Platform" src="https://img.shields.io/badge/fnOS-x86__64_%7C_arm64-7c3aed?style=flat-square">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-111827?style=flat-square"></a>
@@ -60,7 +60,7 @@
 
 | # | 做什么 | 说明 |
 | --- | --- | --- |
-| 1 | [下载 FPK](https://github.com/Blue-Mink/moo/releases/latest) | 当前 `0.6.688` · x86 `242094bc06a1e206b77fe24e9988fdb7b5d692890feb450815c30bb621974a26`（5.66MB） / arm `6e16246796c18419baae0726eca9556263678ea9991b5d76f371956fc7087890`（5.18MB） |
+| 1 | [下载 FPK](https://github.com/Blue-Mink/moo/releases/latest) | 当前 `0.6.689` · x86 `985480c60ff7991d1bbd01f5035fa432a1661658c498c8f8feb051a2dbd3a69f`（5.66MB） / arm `cadf6eb37b5bc92cf828e4c1d63c61f0fd46f343cb427944d85672f55de32163`（5.18MB） |
 | 2 | 应用中心 → 手动安装 | 向导可选 Web 端口（默认 `38100`） |
 | 3 | 面板打开 `/app/moo/` | 统一网关入口，继承面板登录 + 仅管理员 |
 | 4 | （可选）配置推送渠道 | 设置 → 通知设置：企业微信 / 钉钉 / 飞书等 7 种外部渠道 |
@@ -236,7 +236,7 @@ Moo 的伴侣工具：粘贴第三方 GitHub 仓库链接，自动发现其中�
 
 - **Moo 商店**：Moo 里添加源 `https://raw.githubusercontent.com/Blue-Mink/moo/main/moo.json`，搜「Moo Mate」安装
 - **FnDepot 源**：添加源 `https://raw.githubusercontent.com/Blue-Mink/FnDepot/main/fnpack.json`，在列表中找到 Moo Mate
-- **手动**：下载 `moo-mate_0.2.79_x86.fpk`（或 `_arm.fpk`），校验同名 `.sha256` 后在应用中心手动安装
+- **手动**：下载 `moo-mate_0.2.80_x86.fpk`（或 `_arm.fpk`），校验同名 `.sha256` 后在应用中心手动安装
 
 用法三步：粘贴仓库链接 → 确认发现的应用并生成索引 → 一键加源到本机 Moo。
 
@@ -251,7 +251,7 @@ Moo 的伴侣工具：粘贴第三方 GitHub 仓库链接，自动发现其中�
 
 ## 📄 许可证
 
-[MIT License](LICENSE) · © 2026 Blue-Mink
+[MIT License](LICENSE) · © 2026–2027 Blue-Mink
 
 ---
 
@@ -261,7 +261,9 @@ Moo 的伴侣工具：粘贴第三方 GitHub 仓库链接，自动发现其中�
 - [FnDepot](https://github.com/EWEDLCM/FnDepot) 及其源开发者们 —— 第三方应用源生态
 - [fn-knock](https://github.com/kci-lnk/fn-knock-turborepo) —— 通知事件中心与设置备份的形式参考、发布审计（CI 门禁）借鉴
 - [飞牛 fnOS](https://www.fnnas.com/) —— 友好的 NAS 操作系统
-- [@SwrodKing](https://github.com/SwrodKing) —— 早期贡献者，多项体验改进与加速源能力源自他的提交
+- [@SwrodKing](https://github.com/SwrodKing) —— 早期开发者，多项体验改进与加速源能力源自他的提交
+- [@Went0706](https://github.com/Went0706) —— 反馈 Moo Mate 同步流量过高问题并给出完整抓包与源码定位，促成流量修复
+- 所有早期参与 Moo 开发、测试与反馈的贡献者 —— 感谢你们为 Moo 打下的基础
 - AI 模型 —— 开发全程协作伙伴
 
 ---

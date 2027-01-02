@@ -962,6 +962,14 @@ func (s *Server) aboutGet(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(changelogLatest) == "" {
 		changelogLatest = latestChangelogSection(changelog)
 	}
+	// 0.6.689（用户确认）：关于页「致谢」改读远程清单 thanks.md（不可达回内嵌兜底）。
+	thanks, thanksSource := snap.Thanks, "embedded"
+	if snap.ThanksRemote && strings.TrimSpace(thanks) != "" {
+		thanksSource = "remote"
+	}
+	if strings.TrimSpace(thanks) == "" {
+		thanks = aboutThanksFallback()
+	}
 	docs, devdocs := snap.Docs, snap.DevDocs
 	if docs == nil {
 		docs = []aboutDocItem{}
@@ -975,6 +983,8 @@ func (s *Server) aboutGet(w http.ResponseWriter, r *http.Request) {
 		"changelog_latest":  changelogLatest,
 		"changelog_version": changelogVersion,
 		"changelog_source":  changelogSource,
+		"thanks":            thanks,
+		"thanks_source":     thanksSource,
 		"docs":              docs,
 		"devdocs":           devdocs,
 		"platform":          "fnos",

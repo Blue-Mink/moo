@@ -3,10 +3,11 @@ package api
 // 0.6.384（用户令）：关于页更新日志改为读远程清单 changelog.md，
 // 并在其下新增「文档和技能」「开发者文档」两张可折叠卡片，
 // 内容同样来自远程清单（docs.md / devdocs.md）。
+// 0.6.689（用户确认）：关于页「致谢」同样改读远程清单 thanks.md。
 //
-// 三个文件同属一个清单目录（设置项 about_lists_url，空=内置公网默认）：
+// 四个文件同属一个清单目录（设置项 about_lists_url，空=内置公网默认）：
 //
-//	<base>/changelog.md / docs.md / devdocs.md
+//	<base>/changelog.md / docs.md / devdocs.md / thanks.md
 //
 // 缓存策略与发现页推荐清单一致：10 分钟 TTL + 有旧值先回旧值后台刷新
 // （SWR）+ 冷启动限时同步抓取 + 失败退避；远程不可用时更新日志回落
@@ -56,6 +57,9 @@ type aboutSnapshot struct {
 	Docs            []aboutDocItem
 	DevDocs         []aboutDocItem
 	Remote          bool
+	// Thanks 关于页致谢 Markdown（0.6.689）：远程 thanks.md 或内嵌兜底。
+	Thanks       string
+	ThanksRemote bool
 }
 
 func (s *Server) aboutListsBaseURL() string {
@@ -222,10 +226,11 @@ func (s *Server) fetchAboutFile(ctx context.Context, name string) (string, error
 	return "", fmt.Errorf("%s 获取失败: %w", name, lastErr)
 }
 
-// refreshAboutLists 并发拉取三个文件并落缓存。任一文件失败不拖累其它：
-// 更新日志失败=回落内嵌文本（Remote=false），文档失败=该卡片为空。
+// refreshAboutLists 并发拉取四个文件并落缓存。任一文件失败不拖累其它：
+// 更新日志失败=回落内嵌文本（Remote=false），文档失败=该卡片为空，
+// 致谢失败=回落内嵌 thanks_default.md（ThanksRemote=false）。
 func (s *Server) refreshAboutLists(ctx context.Context) (aboutSnapshot, error) {
-	names := []string{"changelog.md", "docs.md", "devdocs.md"}
+	names := []string{"changelog.md", "docs.md", "devdocs.md", "thanks.md"}
 	type result struct {
 		name string
 		body string
@@ -253,6 +258,7 @@ func (s *Server) refreshAboutLists(ctx context.Context) (aboutSnapshot, error) {
 		ChangelogVersion: s.Version,
 		Docs:             []aboutDocItem{},
 		DevDocs:          []aboutDocItem{},
+		Thanks:           aboutThanksFallback(),
 	}
 	if body, ok := got["changelog.md"]; ok {
 		snap.Changelog = strings.TrimSpace(body)
@@ -265,6 +271,12 @@ func (s *Server) refreshAboutLists(ctx context.Context) (aboutSnapshot, error) {
 	}
 	if body, ok := got["devdocs.md"]; ok {
 		snap.DevDocs = parseAboutDocs(body)
+	}
+	if body, ok := got["thanks.md"]; ok {
+		if v := cleanAboutThanks(body); v != "" {
+			snap.Thanks = v
+			snap.ThanksRemote = true
+		}
 	}
 
 	s.aboutMu.Lock()
@@ -286,6 +298,7 @@ func (s *Server) aboutFallback() aboutSnapshot {
 		ChangelogLatest:  latestChangelogSection(cl),
 		Docs:             []aboutDocItem{},
 		DevDocs:          []aboutDocItem{},
+		Thanks:           aboutThanksFallback(),
 	}
 }
 
@@ -364,10 +377,15 @@ func (s *Server) aboutListsRefresh(w http.ResponseWriter, r *http.Request) {
 	if snap.Remote {
 		source = "remote"
 	}
+	thanksSource := "embedded"
+	if snap.ThanksRemote {
+		thanksSource = "remote"
+	}
 	resp := map[string]any{
 		"ok":                snap.Remote,
 		"changelog_source":  source,
 		"changelog_version": snap.ChangelogVersion,
+		"thanks_source":     thanksSource,
 		"docs":              len(snap.Docs),
 		"devdocs":           len(snap.DevDocs),
 	}

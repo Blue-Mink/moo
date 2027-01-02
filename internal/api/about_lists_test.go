@@ -87,6 +87,7 @@ func TestAboutListsRemote(t *testing.T) {
 		"/changelog.md": "## 1.2.3\n- 修复 A\n",
 		"/docs.md":      "- [文档](https://example.com/doc) — 说明\n",
 		"/devdocs.md":   "- [API](https://example.com/api)\n",
+		"/thanks.md":    "感谢 [伙伴](https://example.com/p)\n",
 	}
 	s := aboutTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		body, ok := files[r.URL.Path]
@@ -116,6 +117,10 @@ func TestAboutListsRemote(t *testing.T) {
 	if len(snap.DevDocs) != 1 || snap.DevDocs[0].Title != "API" {
 		t.Errorf("devdocs 解析错: %+v", snap.DevDocs)
 	}
+	// 0.6.689：致谢同样走远程清单 thanks.md
+	if !snap.ThanksRemote || snap.Thanks != "感谢 [伙伴](https://example.com/p)" {
+		t.Errorf("thanks 解析错: remote=%v thanks=%q", snap.ThanksRemote, snap.Thanks)
+	}
 }
 
 func TestAboutListsFallbackWhenDead(t *testing.T) {
@@ -135,6 +140,9 @@ func TestAboutListsFallbackWhenDead(t *testing.T) {
 	}
 	if snap.Docs == nil || snap.DevDocs == nil {
 		t.Errorf("文档切片应为空数组而非 nil")
+	}
+	if snap.ThanksRemote || snap.Thanks == "" || snap.Thanks != aboutThanksFallback() {
+		t.Errorf("致谢应回落内嵌兜底且不标远程: remote=%v", snap.ThanksRemote)
 	}
 }
 

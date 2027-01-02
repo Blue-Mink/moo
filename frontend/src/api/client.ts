@@ -2388,6 +2388,10 @@ export interface AboutInfo {
   changelog_latest?: string;
   /** 0.6.384：远程更新日志里解析出的版本号（内嵌时=运行版本） */
   changelog_version?: string;
+  /** 0.6.689：关于页「致谢」Markdown（远程 thanks.md；不可达时为内嵌兜底文本） */
+  thanks?: string;
+  /** 0.6.689：致谢来源（remote=远程清单 thanks.md，embedded=内嵌兜底） */
+  thanks_source?: 'remote' | 'embedded';
   /** 0.6.384：「文档和技能」卡条目（远程 docs.md；不可达时为空） */
   docs?: AboutDocItem[];
   /** 0.6.384：「开发者文档」卡条目（远程 devdocs.md；不可达时为空） */

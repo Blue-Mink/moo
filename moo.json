@@ -23,6 +23,24 @@
    "bug_report_url": "https://github.com/Blue-Mink/moo/issues",
    "license": "MIT",
    "releases": {
+    "0.6.689": {
+     "updated_at": "2027-01-02T02:10:12+08:00",
+     "changelog": "- 2027 新年快乐！感谢一路支持 Moo 的用户、测试者与开发者，新的一年继续把好用的第三方应用中心带到每一台飞牛 NAS。\n- 新年更新：界面、安装向导、README 与官网版权信息更新为 2026–2027，并补充致谢名单。\n- 致谢更新：感谢 @Went0706 反馈 Moo Mate 同步流量过高问题并给出完整抓包与源码定位；感谢 @SwrodKing 等早期开发者与所有测试者、反馈者。\n- 文档口径：明确首装内置 24 条默认应用源，可同步远端精选清单（当前 157 条），避免与旧计数混淆。\n- 配套发布：Moo Mate 0.2.80 同步带来 2027 新年版权与致谢更新。",
+     "packages": {
+      "x86": {
+       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.689/moo_0.6.689_x86.fpk",
+       "sha256": "985480c60ff7991d1bbd01f5035fa432a1661658c498c8f8feb051a2dbd3a69f",
+       "size": 5940049,
+       "size_mb": 5.66
+      },
+      "arm": {
+       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.689/moo_0.6.689_arm.fpk",
+       "sha256": "cadf6eb37b5bc92cf828e4c1d63c61f0fd46f343cb427944d85672f55de32163",
+       "size": 5435166,
+       "size_mb": 5.18
+      }
+     }
+    },
     "0.6.688": {
      "updated_at": "2026-12-30T14:31:30+08:00",
      "changelog": "- 各位moo的用户们！感谢你们在使用过程中遇到的问题给予积极反馈，moo将一一进行修复并调试优化。开发机因中途调试出现故障，导致更新时间推迟，让你们久等了！！！\n- 更新检测：社区卡片的更新目标与手动/自动更新统一判定；平台目标仅在带安装来源且确实高于已装版本时生效，无可用官方目标时明确提示，不再出现“显示可更新、点击却提示无更高版本”。\n- 更新提示：源条目落后于已装版本时提示刷新应用源并自动失效目录缓存；社区卡片不再借用未生效的平台更新日志。\n- 自更新兜底：新增独立边缘探测通道，GitHub API 与镜像均不可用时仍可发现新版本与更新日志；不采信云端下载地址，安装包继续强制内嵌公钥与 SHA-256 双重校验。\n- 构建签名：发布构建增加飞牛官方开发者证书校验（fnOS App Center CA），非官方信任链直接失败，防止误用自签证书。",
@@ -40,27 +58,9 @@
        "size_mb": 5.18
       }
      }
-    },
-    "0.6.687": {
-     "updated_at": "2026-12-23T08:38:46+08:00",
-     "changelog": "- 性能与资源：后台缓存合并写入，首轮预热后及长时间空闲归还内存；图标后台预热限每轮 2 个整包（≤24MiB），预算耗尽不写失败缓存，按需加载不受限。\n- 界面体验：应用源列表及详情页 README / 更新日志展开层新增 Scroll Scrubber，拖动时气泡精准对应当前项，适配桌面与移动端。",
-     "packages": {
-      "x86": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.687/moo_0.6.687_x86.fpk",
-       "sha256": "97b1c3830a72f0d7a8307a32de45abe001bc2dc11763d0b697fa0561a48d453d",
-       "size": 5925094,
-       "size_mb": 5.65
-      },
-      "arm": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.687/moo_0.6.687_arm.fpk",
-       "sha256": "c08928bd152b2a37a4534bebe979dbf267d2028fb4c0dedf23f08384edfeadac",
-       "size": 5415253,
-       "size_mb": 5.16
-      }
-     }
     }
    },
-   "sha256": "242094bc06a1e206b77fe24e9988fdb7b5d692890feb450815c30bb621974a26",
+   "sha256": "985480c60ff7991d1bbd01f5035fa432a1661658c498c8f8feb051a2dbd3a69f",
    "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos/ICON.PNG",
    "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/README.md",
    "labels": "系统工具",
@@ -72,10 +72,10 @@
    ],
    "download_count": 0,
    "first_release_at": "2026-09-26T08:39:41+08:00",
-   "updated_at": "2026-12-30T14:31:30+08:00",
-   "version": "0.6.688",
-   "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.688/moo_0.6.688_x86.fpk",
-   "size": 5937357,
+   "updated_at": "2027-01-02T02:10:12+08:00",
+   "version": "0.6.689",
+   "download_url": "https://github.com/Blue-Mink/moo/releases/download/v0.6.689/moo_0.6.689_x86.fpk",
+   "size": 5940049,
    "service_port": "38100",
    "size_mb": 5.66,
    "changelog": ""
@@ -94,6 +94,24 @@
    "bug_report_url": "https://github.com/Blue-Mink/moo/issues",
    "license": "MIT",
    "releases": {
+    "0.2.80": {
+     "updated_at": "2027-01-02T02:11:03+08:00",
+     "changelog": "- 2027 新年快乐！Moo Mate 与 Moo 一同迎来 2027 新年版本。\n- 新年更新：安装向导与 README 版权年份更新为 2026–2027，并补充 README 致谢专区。\n- 致谢更新：感谢 @Went0706 反馈同步流量过高问题并给出完整抓包与源码定位；感谢 @SwrodKing 等早期开发者与所有测试者、反馈者。",
+     "packages": {
+      "x86": {
+       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.80/moo-mate_0.2.80_x86.fpk",
+       "sha256": "bbe88ff8344a0ddde86508979b47c1bd81935526eb8224e94f2d22ccb83d515a",
+       "size": 4117731,
+       "size_mb": 3.93
+      },
+      "arm": {
+       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.80/moo-mate_0.2.80_arm.fpk",
+       "sha256": "41226479228310a1f87e491e96b72b05d241baffdbf26af480b5508efa1b642d",
+       "size": 3730756,
+       "size_mb": 3.56
+      }
+     }
+    },
     "0.2.79": {
      "updated_at": "2026-12-30T23:17:26+08:00",
      "changelog": "- 更新预检：先比对版本与摘要，已是最新时不再下载整包\n- 候选筛选：按当前文件名族精确匹配，避免前缀相同的应用互相误判，上游改名仍可发现新版\n- 下载预算：去掉 11 路镜像整包竞速，改为轻量探测后单候选回退；同轮按 URL/摘要去重并缓存失败，1 GiB 预算按实际读取字节记账\n- 版本判定：修复中间版本号文件名导致跨版本漏判，以及跳过候选后仍回传更高 latest 的问题",
@@ -111,37 +129,19 @@
        "size_mb": 3.56
       }
      }
-    },
-    "0.2.78": {
-     "updated_at": "2026-12-30T16:08:31+08:00",
-     "changelog": "- 默认应用清单与更新日志新增云端只读回退：GitHub raw / jsDelivr 不可用时自动切换，自定义地址不受影响",
-     "packages": {
-      "x86": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.78/moo-mate_0.2.78_x86.fpk",
-       "sha256": "94d0466ba78371ac2c7d2c8ee4a93d68d49ee9afc8895a5e52cd656ee4ac2f71",
-       "size": 4105165,
-       "size_mb": 3.91
-      },
-      "arm": {
-       "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.78/moo-mate_0.2.78_arm.fpk",
-       "sha256": "4845d29c8091b4d08ede2af25d2e80c8c1f04a753087ccb98f19a9a6dc9f42bd",
-       "size": 3720685,
-       "size_mb": 3.55
-      }
-     }
     }
    },
-   "sha256": "acba45207ecfde3b3886115259cc80cf47a0f35d316dcef195abe0b6f45bbb2f",
+   "sha256": "bbe88ff8344a0ddde86508979b47c1bd81935526eb8224e94f2d22ccb83d515a",
    "icon_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/fnos-mate/ICON.PNG",
    "readme_url": "https://raw.githubusercontent.com/Blue-Mink/moo/main/cmd/moo-mate/README.md",
    "labels": "系统工具",
    "install_type": "系统空间",
    "download_count": 0,
    "first_release_at": "2026-10-28T09:29:16+08:00",
-   "updated_at": "2026-12-30T23:17:26+08:00",
-   "version": "0.2.79",
-   "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.79/moo-mate_0.2.79_x86.fpk",
-   "size": 4117763,
+   "updated_at": "2027-01-02T02:11:03+08:00",
+   "version": "0.2.80",
+   "download_url": "https://github.com/Blue-Mink/moo/releases/download/mate-v0.2.80/moo-mate_0.2.80_x86.fpk",
+   "size": 4117731,
    "service_port": "38108",
    "size_mb": 3.93,
    "preview_urls": [

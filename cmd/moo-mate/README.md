@@ -4,8 +4,8 @@ Moo 的伴侣工具 —— **无需上传 GitHub 的飞牛（fnOS）应用源生
 
 贴一个第三方 GitHub 仓库链接，Moo Mate 自动发现其中打包的飞牛应用，生成 `moo.json` 索引并在本机托管，一键加源到同机的 Moo，应用随后就能在 Moo 里浏览 / 安装 / 更新。索引与图标都由 Moo Mate 自己托管，不用另建仓库、也不用给额外的 token 权限。
 
-- 版本：**0.2.79**　平台：**x86 / arm**　端口：**38108**（仅本机回环，经飞牛面板网关访问）
-- 维护者：[Blue-Mink](https://github.com/Blue-Mink)　许可：MIT
+- 版本：**0.2.80**　平台：**x86 / arm**　端口：**38108**（仅本机回环，经飞牛面板网关访问）
+- 维护者：[Blue-Mink](https://github.com/Blue-Mink)　许可：MIT · © 2026–2027 Blue-Mink
 
 ## 它解决什么问题
 
@@ -41,7 +41,7 @@ Moo 的伴侣工具 —— **无需上传 GitHub 的飞牛（fnOS）应用源生
 
 1. **Moo 商店**：在 Moo 里添加源 `https://raw.githubusercontent.com/Blue-Mink/moo/main/moo.json`，搜索「Moo Mate」安装。
 2. **FnDepot 源**：添加源 `https://raw.githubusercontent.com/Blue-Mink/FnDepot/main/fnpack.json`，在列表中找到 Moo Mate。
-3. **手动**：下载 `moo-mate_0.2.79_x86.fpk`（或 `_arm.fpk`）与同名 `.sha256` 校验后在飞牛应用中心手动安装。
+3. **手动**：下载 `moo-mate_0.2.80_x86.fpk`（或 `_arm.fpk`）与同名 `.sha256` 校验后在飞牛应用中心手动安装。
 
 ## 首次使用
 
@@ -72,3 +72,8 @@ Moo 的伴侣工具 —— **无需上传 GitHub 的飞牛（fnOS）应用源生
 - **仓库接口频控**：开放接口有频控，短时间内大量探测会返回 403，此时目录扫描会退化为「仅 release」，稍后重试即可恢复。
 - **源仓库支持**：仓库发现面向 GitHub（仓库页、Release、目录链接都能贴），一次最多 10 个链接，重复的会自动跳过。
 - **卸载**：应用中心卸载时可选「删除应用数据」，会清除索引、配置与备份（含自定义数据目录）。
+
+## 致谢
+
+- 感谢 [@Went0706](https://github.com/Went0706) 反馈 Moo Mate 同步流量过高问题，并给出完整抓包与源码定位。
+- 感谢 [@SwrodKing](https://github.com/SwrodKing) 等早期开发者，以及所有测试者、反馈者；完整致谢见 [仓库根 README](../../README.md#-致谢)。
